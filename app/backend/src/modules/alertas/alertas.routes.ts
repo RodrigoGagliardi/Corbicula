@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync } from "fastify/types/plugin";
 import { authenticate } from "../../shared/middleware/authenticate";
 import { alertasService } from "./alertas.service";
-import { chaveAlertaSchema, filtrosAlertasSchema } from "./alertas.types";
+import { chaveAlertaSchema, chavesAlertaSchema, filtrosAlertasSchema } from "./alertas.types";
 
 export const alertasRoutes: FastifyPluginAsync = async (app) => {
   app.addHook("preHandler", authenticate);
@@ -29,6 +29,18 @@ export const alertasRoutes: FastifyPluginAsync = async (app) => {
   }, async (request, reply) => {
     const { chave } = chaveAlertaSchema.parse(request.body);
     await alertasService.resolver(request.userId, chave);
+    return reply.status(204).send();
+  });
+
+  app.post("/resolvidos/lote", {
+    schema: {
+      tags: ["alertas"],
+      summary: "Marca vários alertas como resolvidos (Resolver todos)",
+      description: 'Body: { "chaves": ["<chave>", ...] } (1 a 1000). Idempotente; uma chave inválida recusa o lote inteiro (400).',
+    },
+  }, async (request, reply) => {
+    const { chaves } = chavesAlertaSchema.parse(request.body);
+    await alertasService.resolverVarios(request.userId, chaves);
     return reply.status(204).send();
   });
 

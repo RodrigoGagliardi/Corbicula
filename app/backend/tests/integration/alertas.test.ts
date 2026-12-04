@@ -189,6 +189,38 @@ describe("alertas — resolver e reabrir", () => {
     expect((await a.alertas()).alertas).toMatchObject([{ chave: alerta!.chave, resolvido: false }]); // B não resolve por A
   });
 
+  it("resolver vários de uma vez (lote): todos somem, é idempotente e cada um pode ser reaberto", async () => {
+    const { api, alertas } = await contexto();
+    for (let i = 0; i < 3; i++) await criarColonia(api);
+    const abertos = (await alertas()).alertas.map((a: { chave: string }) => a.chave);
+    expect(abertos).toHaveLength(3);
+
+    expect((await api.post("/alertas/resolvidos/lote", { chaves: abertos })).status).toBe(204);
+    // Repetido e com chave duplicada no mesmo lote: continua 204, sem duplicar.
+    expect((await api.post("/alertas/resolvidos/lote", { chaves: [...abertos, abertos[0]] })).status).toBe(204);
+    const depois = await alertas();
+    expect(depois.alertas).toEqual([]);
+    expect(depois.totais).toMatchObject({ abertos: 0, resolvidos: 3 });
+
+    expect((await api.delete("/alertas/resolvidos", { chave: abertos[1] })).status).toBe(204);
+    expect((await alertas()).alertas).toMatchObject([{ chave: abertos[1], resolvido: false }]);
+  });
+
+  it("lote: uma chave inválida recusa o lote inteiro; vazio e sem corpo também; isolado por usuário", async () => {
+    const a = await contexto();
+    await criarColonia(a.api);
+    const [alerta] = (await a.alertas()).alertas as { chave: string }[];
+
+    expect((await a.api.post("/alertas/resolvidos/lote", { chaves: [alerta!.chave, "qualquer coisa"] })).status).toBe(400);
+    expect((await a.alertas()).alertas).toMatchObject([{ chave: alerta!.chave, resolvido: false }]); // nada resolvido
+    expect((await a.api.post("/alertas/resolvidos/lote", { chaves: [] })).status).toBe(400);
+    expect((await a.api.post("/alertas/resolvidos/lote", {})).status).toBe(400);
+
+    const b = await contexto();
+    expect((await b.api.post("/alertas/resolvidos/lote", { chaves: [alerta!.chave] })).status).toBe(204);
+    expect((await a.alertas()).alertas).toMatchObject([{ chave: alerta!.chave, resolvido: false }]); // B não resolve por A
+  });
+
   it("excluir a conta apaga os alertas resolvidos junto (LGPD)", async () => {
     const { api, daColonia } = await contexto();
     const c = await criarColonia(api);

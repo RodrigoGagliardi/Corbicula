@@ -32,6 +32,11 @@ export const chaveAlertaSchema = z.object({
     .regex(new RegExp(`^(${TIPOS_ALERTA.join("|")}):${UUID}(:${UUID})?$`), "Chave de alerta inválida"),
 });
 
+// "Resolver todos": a mesma regra para cada chave do lote.
+export const chavesAlertaSchema = z.object({
+  chaves: z.array(chaveAlertaSchema.shape.chave).min(1, "Informe ao menos um alerta").max(1000, "No máximo 1000 alertas por vez"),
+});
+
 export type FiltrosAlertas = z.infer<typeof filtrosAlertasSchema>;
 
 export interface Alerta {

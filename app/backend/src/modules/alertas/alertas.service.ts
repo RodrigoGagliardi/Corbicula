@@ -171,5 +171,8 @@ export const alertasService = {
   },
 
   resolver: (userId: string, chave: string) => alertasRepository.resolver(userId, chave),
+  // "Resolver todos" da Central de Alertas: as chaves vêm do cliente (os alertas
+  // abertos que ele carregou), para nada ser resolvido sem ter sido visto.
+  resolverVarios: (userId: string, chaves: string[]) => alertasRepository.resolverVarios(userId, [...new Set(chaves)]),
   reabrir: (userId: string, chave: string) => alertasRepository.reabrir(userId, chave),
 };

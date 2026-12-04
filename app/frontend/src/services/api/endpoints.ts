@@ -28,6 +28,9 @@ import type {
 import type { OperacaoSync, RespostaAlteracoes, RespostaSync } from "../offline/tipos";
 import { api, baixarArquivo, TIMEOUT_LONGO_MS } from "./client";
 
+// O POST /alertas/resolvidos/lote aceita até 1000 chaves por requisição.
+export const LOTE_ALERTAS = 1000;
+
 // Query string só com os filtros preenchidos.
 const consulta = (filtros: object) => {
   const qs = new URLSearchParams(
@@ -96,6 +99,12 @@ export const alertasApi = {
       `/alertas?diasSemInspecao=${filtros.diasSemInspecao}${filtros.incluirResolvidos ? "&incluirResolvidos=true" : ""}`
     ),
   resolver: (chave: string) => api.post<void>("/alertas/resolvidos", { chave }),
+  // Vários de uma vez (Resolver todos): blocos de até 1000 chaves, o limite do servidor.
+  resolverVarios: async (chaves: string[]) => {
+    for (let i = 0; i < chaves.length; i += LOTE_ALERTAS) {
+      await api.post<void>("/alertas/resolvidos/lote", { chaves: chaves.slice(i, i + LOTE_ALERTAS) });
+    }
+  },
   reabrir: (chave: string) => api.delete("/alertas/resolvidos", { chave }),
 };
 
