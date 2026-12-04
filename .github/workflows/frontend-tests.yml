@@ -1,0 +1,36 @@
+name: Frontend — testes
+
+on:
+  push:
+    branches: [main, development]
+    paths: ["app/frontend/**", ".github/workflows/frontend-tests.yml"]
+  pull_request:
+    paths: ["app/frontend/**", ".github/workflows/frontend-tests.yml"]
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: app/frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Vite 8 pede Node 20.19+ ou 22.12+; os testes locais rodam no 22.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/frontend/package-lock.json
+
+      - run: npm ci
+      - run: npm run typecheck
+      # Vitest + jsdom + fake-indexeddb: regras puras, telas e o ciclo de
+      # sincronização com a API mockada (nenhum backend é chamado).
+      - run: npm test
+      # Build de produção, com o Service Worker (injectManifest).
+      - run: npm run build
+      # Teste de fumaça do dist/sw.js: precache do app shell, ouvintes e o evento sync.
+      - run: npm run verificar-sw

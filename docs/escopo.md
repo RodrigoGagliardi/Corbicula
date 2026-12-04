@@ -693,7 +693,7 @@ Status do score: verde / lima / âmbar / vermelho (semânticas, não mudam com o
 ### **Testes Unitários:**
 - Backend Node.js: Vitest. Hoje são 138 testes, unitários e de integração via `app.inject`, contra um banco Postgres de teste separado e com CI no GitHub Actions
 - Backend Python: pytest
-- Frontend: Vitest + React Testing Library (configurados, ainda sem testes)
+- Frontend: Vitest + React Testing Library (jsdom e `fake-indexeddb`), com CI no GitHub Actions: typecheck, testes, build e teste de fumaça do Service Worker
 
 **Cobertura mínima:** 70%
 
