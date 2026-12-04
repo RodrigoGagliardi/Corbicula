@@ -40,5 +40,9 @@ export const alertasRepository = {
       update: {},
     }),
 
+  // Vários de uma vez, numa instrução só; os já resolvidos ficam como estão.
+  resolverVarios: (userId: string, chaves: string[]) =>
+    prisma.alertaResolvido.createMany({ data: chaves.map((chave) => ({ userId, chave })), skipDuplicates: true }),
+
   reabrir: (userId: string, chave: string) => prisma.alertaResolvido.deleteMany({ where: { userId, chave } }),
 };
