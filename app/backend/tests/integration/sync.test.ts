@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify/types/instance";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { prisma } from "../../src/config/database";
+import { coloniasService } from "../../src/modules/colonias/colonias.service";
+import { producoesService } from "../../src/modules/producoes/producoes.service";
 import { criarApp, criarColonia, criarParametros, idEspecie, novoUsuario, type Cliente } from "../helpers";
 
 let app: FastifyInstance;
@@ -151,6 +153,91 @@ describe("sync — push", () => {
 
     const registro = await prisma.syncQueue.findUnique({ where: { id: operacao.id } });
     expect(registro).toMatchObject({ tentativas: 2, sincronizado: true, resultado: "aplicado", ultimoErro: null });
+  });
+
+  it("erro inesperado volta como retentável, o resto do lote é aplicado e o reenvio depois aplica", async () => {
+    const colonia = await criarColonia(api);
+    const antes = op.criarProducao(randomUUID(), colonia.id, 10);
+    const falha = op.criarProducao(randomUUID(), colonia.id, 20);
+    const depois = op.criarProducao(randomUUID(), colonia.id, 30);
+    const criarReal = producoesService.criar.bind(producoesService);
+    const espiao = vi
+      .spyOn(producoesService, "criar")
+      .mockImplementationOnce(criarReal)
+      .mockRejectedValueOnce(new Error("connection terminated unexpectedly"));
+
+    try {
+      const res = await api.post("/sync", { operacoes: [antes, falha, depois] });
+
+      expect(res.status).toBe(200);
+      expect(status(res)).toEqual(["aplicado", "erro", "aplicado"]);
+      expect(res.body.resultados[1]).toMatchObject({ erro: "Erro interno ao aplicar a operação", retentavel: true });
+      expect(res.body.resultados[0]).not.toHaveProperty("retentavel");
+      expect(res.body.resultados[2]).not.toHaveProperty("retentavel");
+      expect((await api.get(`/producoes/${falha.entidadeId}`)).status).toBe(404);
+      expect((await api.get(`/producoes/${depois.entidadeId}`)).status).toBe(200);
+      expect(await prisma.syncQueue.findUnique({ where: { id: falha.id } })).toMatchObject({
+        resultado: "erro",
+        sincronizado: false,
+      });
+    } finally {
+      espiao.mockRestore();
+    }
+
+    // Servidor voltou: o mesmo id de operação é aplicado.
+    expect(status(await api.post("/sync", { operacoes: [falha] }))).toEqual(["aplicado"]);
+    expect((await api.get(`/producoes/${falha.entidadeId}`)).status).toBe(200);
+  });
+
+  it("depois de um erro retentável, as operações seguintes da mesma entidade ficam sem resultado e sem registro", async () => {
+    const coloniaId = randomUUID();
+    const criar = op.criarColonia(coloniaId);
+    const excluir = op.excluir("colonia", coloniaId);
+    const outra = op.criarColonia(randomUUID());
+    const espiao = vi.spyOn(coloniasService, "criar").mockRejectedValueOnce(new Error("connection terminated unexpectedly"));
+
+    try {
+      const res = await api.post("/sync", { operacoes: [criar, excluir, outra] });
+
+      expect(res.body.resultados.map((r: { id: string }) => r.id)).toEqual([criar.id, outra.id]);
+      expect(res.body.resultados[0]).toMatchObject({ status: "erro", retentavel: true });
+      expect(res.body.resultados[1]).toMatchObject({ status: "aplicado" });
+      expect(res.body.processadas).toBe(2);
+      expect(await prisma.syncQueue.findUnique({ where: { id: excluir.id } })).toBeNull();
+    } finally {
+      espiao.mockRestore();
+    }
+
+    // Reenvio na ordem: a colônia é criada e depois excluída (não volta à vida).
+    expect(status(await api.post("/sync", { operacoes: [criar, excluir] }))).toEqual(["aplicado", "aplicado"]);
+    expect((await api.get(`/colonias/${coloniaId}`)).status).toBe(404);
+  });
+
+  it("recusas não são retentáveis: validação, id malformado e erro 4xx", async () => {
+    const colonia = await criarColonia(api);
+    const invalida = op.criarProducao(randomUUID(), colonia.id, -1);
+    const idMalformado = op.criarProducao(randomUUID(), colonia.id);
+    const erro4xx = op.criarProducao(randomUUID(), colonia.id);
+    // Como o Prisma devolve um id que não é UUID (P2007 / 22P02).
+    const uuidInvalido = Object.assign(new Error("Inconsistent column data"), {
+      code: "P2007",
+      meta: { driverAdapterError: { cause: { originalCode: "22P02", originalMessage: 'invalid input syntax for type uuid: "abc"' } } },
+    });
+    const espiao = vi
+      .spyOn(producoesService, "criar")
+      .mockRejectedValueOnce(uuidInvalido)
+      .mockRejectedValueOnce(Object.assign(new Error("Arquivo grande demais"), { statusCode: 413 }));
+
+    try {
+      const res = await api.post("/sync", { operacoes: [invalida, idMalformado, erro4xx] });
+
+      expect(status(res)).toEqual(["erro", "erro", "erro"]);
+      expect(res.body.resultados[1].erro).toBe("Registro não encontrado");
+      expect(res.body.resultados[2].erro).toBe("Arquivo grande demais");
+      for (const r of res.body.resultados) expect(r).not.toHaveProperty("retentavel");
+    } finally {
+      espiao.mockRestore();
+    }
   });
 
   it("delete de entidade inexistente conta como aplicado; delete real remove", async () => {

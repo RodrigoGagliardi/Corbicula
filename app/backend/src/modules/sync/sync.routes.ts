@@ -16,7 +16,9 @@ export const syncRoutes: FastifyPluginAsync = async (app) => {
         "com as mesmas validações da API. Cada operação tem um `id` (UUID do cliente) que torna o " +
         "reenvio idempotente. Updates com `baseUpdatedAt` anterior à versão do servidor voltam como " +
         "`conflito` com a versão atual em `servidor`. Fotos sobem depois, via POST /fotos, " +
-        "referenciando os ids gerados no cliente. Retorna sempre 200 com o status de cada operação.",
+        "referenciando os ids gerados no cliente. Retorna sempre 200 com o status de cada operação. " +
+        "Falha inesperada do servidor volta como `erro` com `retentavel: true` (tente de novo depois); " +
+        "`erro` sem `retentavel` é recusa de validação ou regra.",
     },
   }, async (request) => {
     const { operacoes } = loteSyncSchema.parse(request.body);

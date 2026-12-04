@@ -37,5 +37,8 @@ export interface ResultadoSync {
   status: StatusSync;
   entidadeId: string;
   erro?: string;
+  // Só em "erro": falha inesperada do servidor, não recusa. O cliente mantém a
+  // operação na fila e tenta de novo; sem o campo, a recusa pede decisão.
+  retentavel?: true;
   servidor?: unknown; // versão atual no servidor, em caso de conflito
 }

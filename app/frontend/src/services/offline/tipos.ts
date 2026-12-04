@@ -112,6 +112,12 @@ export interface OperacaoFila extends OperacaoSync {
   // colônia da avaliação/colheita): uma pendência numa delas a segura.
   relacionadas: string[];
   ultimoErro?: string;
+  // Erros inesperados do servidor (`retentavel`) recebidos por esta operação;
+  // no MAX_FALHAS_SERVIDOR-ésimo ela para como "erro" (fila.ts).
+  falhasServidor?: number;
+  // Quando (ISO, relógio local) a última dessas falhas foi contada: no máximo
+  // uma conta por degrau da espera crescente (ESPERAS_MS).
+  falhaServidorEm?: string;
   // Versão do servidor devolvida num conflito.
   servidor?: unknown;
   // Campos alterados nos dois lados para valores diferentes (conflito que espera decisão).
@@ -127,6 +133,8 @@ export interface ResultadoOperacaoSync {
   status: StatusSync;
   entidadeId: string;
   erro?: string;
+  // Só em "erro": falha inesperada do servidor, não recusa; vale nova tentativa.
+  retentavel?: true;
   servidor?: unknown;
 }
 

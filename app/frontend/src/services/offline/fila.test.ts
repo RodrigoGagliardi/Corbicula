@@ -3,8 +3,12 @@ import {
   aplicarResultados,
   baseParaUpdate,
   entidadesBloqueadas,
+  ESPERAS_MS,
+  esperaDaTentativa,
   MAX_BYTES_LOTE,
+  MAX_FALHAS_SERVIDOR,
   MAX_LOTE,
+  MENSAGEM_FALHAS_SERVIDOR,
   montarOperacao,
   paraEnvio,
   proximoLote,
@@ -198,6 +202,82 @@ describe("aplicarResultados", () => {
       },
       { ...d, estado: "erro", tentativas: 1, ultimoErro: "A espécie deve ser a mesma" },
     ]);
+  });
+});
+
+describe("aplicarResultados: erro retentável (falha inesperada do servidor)", () => {
+  const retentavel = (o: OperacaoFila) => ({ id: o.id, status: "erro" as const, entidadeId: o.entidadeId, erro: "Erro interno ao aplicar a operação", retentavel: true as const });
+
+  const T0 = Date.parse("2026-12-04T10:00:00.000Z");
+  const iso = (ms: number) => new Date(ms).toISOString();
+
+  it("continua pendente, sem mensagem de recusa, e soma 1 em falhasServidor com a hora da falha", () => {
+    const o = op({ entidadeId: "c1", tentativas: 2, ultimoErro: "antigo" });
+    const { remover, atualizar } = aplicarResultados([o], [retentavel(o)], T0);
+    expect(remover).toEqual([]);
+    expect(atualizar).toEqual([{ ...o, estado: "pendente", tentativas: 3, falhasServidor: 1, falhaServidorEm: iso(T0), ultimoErro: undefined }]);
+    expect(atualizar[0]).not.toHaveProperty("ultimoErro");
+  });
+
+  it("falhas seguidas dentro da espera do degrau contam uma vez; depois da espera, contam de novo", () => {
+    const o = op({ entidadeId: "c1" });
+    const primeira = aplicarResultados([o], [retentavel(o)], T0).atualizar[0]!;
+    // Outro ciclo logo depois (escrita, aba visível, botão): mesma contagem.
+    const logoDepois = aplicarResultados([primeira], [retentavel(o)], T0 + 1_000).atualizar[0]!;
+    expect(logoDepois).toMatchObject({ estado: "pendente", falhasServidor: 1, falhaServidorEm: iso(T0), tentativas: 2 });
+    const quaseNaEspera = aplicarResultados([logoDepois], [retentavel(o)], T0 + esperaDaTentativa(1) - 1).atualizar[0]!;
+    expect(quaseNaEspera).toMatchObject({ falhasServidor: 1 });
+    // Passada a espera do 1º degrau (ESPERAS_MS[0]), conta de novo.
+    const t2 = T0 + esperaDaTentativa(1);
+    const depois = aplicarResultados([quaseNaEspera], [retentavel(o)], t2).atualizar[0]!;
+    expect(depois).toMatchObject({ estado: "pendente", falhasServidor: 2, falhaServidorEm: iso(t2) });
+  });
+
+  it(`o ${MAX_FALHAS_SERVIDOR}º erro retentável espaçado vira decisão com a mensagem das falhas`, () => {
+    expect(MAX_FALHAS_SERVIDOR).toBe(5);
+    let atual = op({ entidadeId: "c1" });
+    let agora = T0;
+    for (let n = 1; n <= 4; n++) {
+      atual = aplicarResultados([atual], [retentavel(atual)], agora).atualizar[0]!;
+      expect(atual).toMatchObject({ estado: "pendente", falhasServidor: n });
+      agora += esperaDaTentativa(n);
+    }
+    // 15 s + 30 s + 60 s + 120 s depois da primeira: uns 4 minutos, não segundos.
+    expect(agora - T0).toBe(ESPERAS_MS.slice(0, 4).reduce((a, b) => a + b, 0));
+    const [parada] = aplicarResultados([atual], [retentavel(atual)], agora).atualizar;
+    expect(parada).toMatchObject({ estado: "erro", falhasServidor: 5, tentativas: 5, ultimoErro: MENSAGEM_FALHAS_SERVIDOR });
+    expect(MENSAGEM_FALHAS_SERVIDOR).toContain("falhou 5 vezes");
+  });
+
+  it("lote misto: aplicadas saem; as que dependem da retentável ficam como estavam; recusa independente para", () => {
+    const criar = op({ entidadeId: "c1", operacao: "create" });
+    const outra = op({ entidadeId: "c2" });
+    // Mesma entidade e dependente (avaliação da colônia): o servidor as recusa porque o create falhou.
+    const editar = op({ entidadeId: "c1" });
+    const avaliacao = op({ tipo: "avaliacao", operacao: "create", entidadeId: "a1", coloniaId: "c1", relacionadas: ["c1"] });
+    const recusada = op({ entidadeId: "c3" });
+    const { remover, atualizar } = aplicarResultados(
+      [criar, outra, editar, avaliacao, recusada],
+      [
+        retentavel(criar),
+        { id: outra.id, status: "aplicado", entidadeId: "c2" },
+        { id: editar.id, status: "erro", entidadeId: "c1", erro: "Registro não encontrado no servidor" },
+        { id: avaliacao.id, status: "erro", entidadeId: "a1", erro: "Colônia não encontrada" },
+        { id: recusada.id, status: "erro", entidadeId: "c3", erro: "A espécie deve ser a mesma" },
+      ]
+    );
+    expect(remover).toEqual([outra.id]);
+    expect(atualizar).toEqual([
+      expect.objectContaining({ id: criar.id, estado: "pendente", falhasServidor: 1 }),
+      expect.objectContaining({ id: recusada.id, estado: "erro", ultimoErro: "A espécie deve ser a mesma" }),
+    ]);
+  });
+
+  it("app sem o campo: erro sem retentavel continua parando como recusa", () => {
+    const o = op({ entidadeId: "c1" });
+    const [parada] = aplicarResultados([o], [{ id: o.id, status: "erro", entidadeId: "c1", erro: "Erro interno ao aplicar a operação" }]).atualizar;
+    expect(parada).toMatchObject({ estado: "erro", ultimoErro: "Erro interno ao aplicar a operação" });
+    expect(parada).not.toHaveProperty("falhasServidor");
   });
 });
 

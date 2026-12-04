@@ -160,6 +160,19 @@ export function paraEnvio(op: OperacaoFila): OperacaoSync {
   };
 }
 
+// Esperas entre tentativas depois de falhas transitórias seguidas (rede, timeout,
+// 5xx, erro retentável). Usadas pelo ciclo (sincronizacao.ts) e pelo contador de
+// falhas do servidor de cada operação.
+export const ESPERAS_MS = [15_000, 30_000, 60_000, 120_000, 300_000];
+export const esperaDaTentativa = (falhasSeguidas: number) =>
+  ESPERAS_MS[Math.min(Math.max(falhasSeguidas, 1), ESPERAS_MS.length) - 1]!;
+
+// Erros inesperados do servidor que uma operação aguenta antes de parar como
+// "erro" (decisão do usuário): um bug não prende dados para sempre sem aviso.
+// Contados no máximo um por degrau de ESPERAS_MS: o 5º leva uns 4 minutos.
+export const MAX_FALHAS_SERVIDOR = 5;
+export const MENSAGEM_FALHAS_SERVIDOR = `O servidor falhou ${MAX_FALHAS_SERVIDOR} vezes ao aplicar esta mudança (erro interno do servidor).`;
+
 export interface MudancasFila {
   remover: string[];
   atualizar: OperacaoFila[];
@@ -172,14 +185,30 @@ export interface MudancasFila {
 //  - o servidor já tem os valores → sai da fila;
 //  - mesmo campo com valores diferentes → para, esperando decisão (`conflitos`).
 // `erro` para com a mensagem. Operação sem resultado na resposta continua pendente.
-export function aplicarResultados(lote: readonly OperacaoFila[], resultados: readonly ResultadoOperacaoSync[]): MudancasFila {
+// `erro` com `retentavel` (falha inesperada do servidor) continua `pendente` e
+// soma 1 em `falhasServidor` se já passou a espera do degrau desde a última
+// contada (`falhaServidorEm`, `agora` em ms); na MAX_FALHAS_SERVIDOR-ésima para
+// como `erro`. As seguintes do lote que dependem dela (mesma entidade ou `relacionadas`, em
+// cadeia) e não foram aplicadas ficam como estavam: a recusa delas (ex.: "não
+// encontrado" porque o create falhou) é efeito da falha, não delas.
+export function aplicarResultados(
+  lote: readonly OperacaoFila[],
+  resultados: readonly ResultadoOperacaoSync[],
+  agora: number = Date.now()
+): MudancasFila {
   const porId = new Map(resultados.map((r) => [r.id, r]));
   const mudancas: MudancasFila = { remover: [], atualizar: [] };
+  // Entidades atrás de um erro retentável deste lote.
+  const retidas = new Set<string>();
   for (const op of lote) {
     const r = porId.get(op.id);
     if (!r) continue;
     if (r.status === "aplicado" || r.status === "duplicado") {
       mudancas.remover.push(op.id);
+      continue;
+    }
+    if ([op.entidadeId, ...op.relacionadas].some((id) => retidas.has(id))) {
+      retidas.add(op.entidadeId);
       continue;
     }
     if (r.status === "conflito" && r.servidor) {
@@ -208,6 +237,24 @@ export function aplicarResultados(lote: readonly OperacaoFila[], resultados: rea
         servidor: r.servidor,
         conflitos: juncao.campos,
       });
+      continue;
+    }
+    if (r.status === "erro" && r.retentavel) {
+      retidas.add(op.entidadeId);
+      // Conta no máximo uma falha por degrau da espera crescente: ciclos seguidos
+      // (escritas, aba visível, botão) numa instabilidade curta não esgotam as tentativas.
+      const anteriores = op.falhasServidor ?? 0;
+      const decorrido = agora - Date.parse(op.falhaServidorEm ?? "");
+      const conta = anteriores === 0 || !(decorrido >= 0 && decorrido < esperaDaTentativa(anteriores));
+      const falhasServidor = conta ? anteriores + 1 : anteriores;
+      const falhaServidorEm = conta ? new Date(agora).toISOString() : op.falhaServidorEm;
+      const { ultimoErro: _e, ...resto } = op;
+      const base = { ...resto, tentativas: op.tentativas + 1, falhasServidor, falhaServidorEm };
+      mudancas.atualizar.push(
+        falhasServidor < MAX_FALHAS_SERVIDOR
+          ? { ...base, estado: "pendente" }
+          : { ...base, estado: "erro", ultimoErro: MENSAGEM_FALHAS_SERVIDOR }
+      );
       continue;
     }
     mudancas.atualizar.push({

@@ -18,7 +18,16 @@ import {
   removerFoto,
   type BancoOffline,
 } from "./banco";
-import { aplicarResultados, entidadesBloqueadas, MAX_LOTE, paraEnvio, proximoLote, situacaoDaFoto } from "./fila";
+import {
+  aplicarResultados,
+  entidadesBloqueadas,
+  ESPERAS_MS,
+  esperaDaTentativa,
+  MAX_LOTE,
+  paraEnvio,
+  proximoLote,
+  situacaoDaFoto,
+} from "./fila";
 import { semRede } from "./leituraLocal";
 import type { OperacaoFila } from "./tipos";
 import { pedirSincronizacaoEmSegundoPlano } from "./segundoPlano";
@@ -159,10 +168,9 @@ export interface ResultadoSincronizacao {
 export const sincronizacaoOk = (r: ResultadoSincronizacao) =>
   r.falhaEnvio === null && r.falhaFotos === null && r.pull?.ok === true;
 
-// Esperas entre tentativas depois de falhas transitórias seguidas (rede, timeout, 5xx).
-export const ESPERAS_MS = [15_000, 30_000, 60_000, 120_000, 300_000];
-export const esperaDaTentativa = (falhasSeguidas: number) =>
-  ESPERAS_MS[Math.min(Math.max(falhasSeguidas, 1), ESPERAS_MS.length) - 1];
+// Esperas entre tentativas depois de falhas transitórias seguidas (em fila.ts,
+// que também as usa no contador de falhas do servidor de cada operação).
+export { ESPERAS_MS, esperaDaTentativa };
 
 // Rodadas máximas de envio num ciclo (cada uma, um lote de até 500).
 const MAX_RODADAS = 50;
@@ -174,6 +182,12 @@ const falhasSeguidas = new Map<string, number>();
 const novasTentativas = new Map<string, ReturnType<typeof setTimeout>>();
 
 const SEM_REDE: FalhaPull = { ok: false, motivo: "sem-conexao", mensagem: "Sem conexão com o servidor." };
+// Uma operação voltou com erro inesperado do servidor (`retentavel`).
+const FALHA_AO_APLICAR: FalhaPull = {
+  ok: false,
+  motivo: "servidor",
+  mensagem: "O servidor falhou ao aplicar uma mudança; o app tenta de novo sozinho.",
+};
 
 // Cancela a nova tentativa agendada (de um usuário ou de todos) e zera a espera.
 export function cancelarNovaTentativa(usuarioId?: string): void {
@@ -334,6 +348,13 @@ async function enviarFila(db: BancoOffline, usuarioId: string): Promise<Resultad
     avancar(lote.length);
     envio.enviadas += mudancas.remover.length;
     envio.paradas += mudancas.atualizar.filter((o) => o.estado !== "pendente").length;
+    // Erro inesperado do servidor numa operação que continua pendente: o resto do
+    // lote já foi aplicado; o ciclo termina como falha transitória (espera
+    // crescente), sem reenviá-la neste ciclo. As que dependem dela ficam pendentes.
+    const retentaveis = new Set(resposta.resultados.filter((r) => r.status === "erro" && r.retentavel).map((r) => r.id));
+    if (mudancas.atualizar.some((o) => o.estado === "pendente" && retentaveis.has(o.id))) {
+      return { ...envio, falhaEnvio: FALHA_AO_APLICAR };
+    }
     // Nenhum resultado casou com o lote: parar evita reenviar o mesmo lote sem fim.
     if (mudancas.remover.length + mudancas.atualizar.length === 0) break;
   }
@@ -398,7 +419,8 @@ async function enviarFotos(
   return { enviadas, alteradas, falha: null };
 }
 
-// Falha que vale nova tentativa sozinha: rede/timeout ou servidor (5xx, 4xx do lote).
+// Falha que vale nova tentativa sozinha: rede/timeout ou servidor (5xx, 4xx do
+// lote, operação com erro retentável).
 // Sessão (401) não: o novo login dispara a sincronização.
 export function falhaTransitoria(r: ResultadoSincronizacao): boolean {
   const motivos = [r.falhaEnvio?.motivo, r.falhaFotos?.motivo, r.pull && !r.pull.ok ? r.pull.motivo : undefined];
