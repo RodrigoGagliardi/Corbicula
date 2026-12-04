@@ -134,6 +134,9 @@ function fonteClimaNaEdicao(data: Clima, atual: { [K in keyof Clima]-?: Exclude<
   return final.every((v) => v === null) ? null : "digitado";
 }
 
+// Hora UTC (AAAA-MM-DDTHH): a resolução da consulta de clima.
+const horaUtc = (d: Date) => d.toISOString().slice(0, 13);
+
 // ─── Mapper de saída ──────────────────────────────────────────────────────────
 
 function mapearSaida<T extends { acoesTomadas: string | null }>(
@@ -250,11 +253,32 @@ export const avaliacoesService = {
       if (!mesmoConjunto) protocoloId = await resolverProtocolo(userId, especieId, novos);
     }
 
-    const avaliacao = await avaliacoesRepository.atualizar(id, scoreGeral, statusGeral, data, {
-      protocoloId,
-      motivosAcoes,
-      climaFonte: fonteClimaNaEdicao(data, existente),
-    });
+    // Clima: a data mudou de hora UTC (resolução da consulta à Open-Meteo) e o
+    // clima não é digitado → o clima da data antiga é apagado no mesmo update e
+    // buscado de novo para a nova data, sem bloquear a resposta. Digitado
+    // (antes ou neste PATCH) nunca é apagado.
+    const climaFonte = fonteClimaNaEdicao(data, existente);
+    const novaData = data.dataAvaliacao !== undefined ? new Date(data.dataAvaliacao) : null;
+    const buscarClimaDeNovo =
+      novaData !== null &&
+      horaUtc(novaData) !== horaUtc(existente.dataAvaliacao) &&
+      existente.climaFonte !== "digitado" &&
+      climaFonte !== "digitado";
+
+    const avaliacao = await avaliacoesRepository.atualizar(
+      id,
+      scoreGeral,
+      statusGeral,
+      buscarClimaDeNovo ? { ...data, temperatura: null, umidade: null, condicaoClimatica: null } : data,
+      {
+        protocoloId,
+        motivosAcoes,
+        climaFonte: buscarClimaDeNovo ? null : climaFonte,
+      }
+    );
+
+    if (buscarClimaDeNovo) void enriquecerComClima(id, coloniaId, novaData);
+
     return mapearSaida(avaliacao);
   },
 

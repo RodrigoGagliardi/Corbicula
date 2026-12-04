@@ -220,10 +220,21 @@ export async function enriquecerComClima(
     if (!resultado) return;
     const { clima, fonte } = resultado;
 
-    // Só preenche se o clima continua vazio: se o usuário informou o clima
-    // enquanto a API respondia, o valor dele (digitado) prevalece.
+    // Só preenche se o clima continua vazio (se o usuário informou o clima
+    // enquanto a API respondia, o valor dele prevalece) e se a avaliação ainda
+    // está na hora UTC consultada (uma edição da data para outra hora enquanto
+    // a API respondia descarta este resultado; a busca da nova data grava).
+    const inicioHora = new Date(dataAvaliacao);
+    inicioHora.setUTCMinutes(0, 0, 0);
+    const fimHora = new Date(inicioHora.getTime() + 60 * 60 * 1000);
     await prisma.avaliacao.updateMany({
-      where: { id: avaliacaoId, temperatura: null, umidade: null, condicaoClimatica: null },
+      where: {
+        id: avaliacaoId,
+        temperatura: null,
+        umidade: null,
+        condicaoClimatica: null,
+        dataAvaliacao: { gte: inicioHora, lt: fimHora },
+      },
       data: {
         temperatura: clima.temperatura,
         umidade: clima.umidade,

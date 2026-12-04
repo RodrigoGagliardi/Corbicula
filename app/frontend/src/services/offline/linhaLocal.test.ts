@@ -103,6 +103,28 @@ describe("avaliação", () => {
     const soTexto = atualizarAvaliacao(linha, { observacoesGerais: "ok", acoesTomadas: null }, AGORA, gerarId);
     expect(soTexto).toMatchObject({ scoreGeral: 75, observacoesGerais: "ok", acoesTomadas: [] });
   });
+
+  describe("update da data: clima como no servidor", () => {
+    const CLIMA_API = { temperatura: 21, umidade: 60, condicaoClimatica: "ensolarado", climaFonte: "api_previsao" } as const;
+    const SEM_CLIMA = { temperatura: null, umidade: null, condicaoClimatica: null, climaFonte: null };
+    const comClima = (clima: object) => ({ ...novaAvaliacao("a1", "c1", dados, AGORA, gerarId), ...clima });
+
+    it("outra hora UTC: o clima da API sai (buscado de novo depois da sincronização)", () => {
+      const nova = atualizarAvaliacao(comClima(CLIMA_API), { dataAvaliacao: "2026-11-09T09:00:00.000Z" }, AGORA, gerarId);
+      expect(nova).toMatchObject({ dataAvaliacao: "2026-11-09T09:00:00.000Z", ...SEM_CLIMA });
+    });
+
+    it("mesma hora UTC: o clima fica", () => {
+      const nova = atualizarAvaliacao(comClima(CLIMA_API), { dataAvaliacao: "2026-11-09T12:45:00.000Z" }, AGORA, gerarId);
+      expect(nova).toMatchObject({ dataAvaliacao: "2026-11-09T12:45:00.000Z", ...CLIMA_API });
+    });
+
+    it("clima digitado: fica mesmo com outra hora", () => {
+      const digitado = { ...CLIMA_API, climaFonte: "digitado" };
+      const nova = atualizarAvaliacao(comClima(digitado), { dataAvaliacao: "2026-11-08T09:00:00.000Z" }, AGORA, gerarId);
+      expect(nova).toMatchObject(digitado);
+    });
+  });
 });
 
 describe("colheita", () => {

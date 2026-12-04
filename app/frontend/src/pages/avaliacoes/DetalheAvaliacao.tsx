@@ -32,17 +32,19 @@ export function DetalheAvaliacao() {
   const { data: historico } = useAvaliacoes(coloniaId);
 
   // O clima chega segundos depois de salvar (enriquecimento assíncrono no
-  // backend). Numa avaliação recém-criada, busca de novo algumas vezes.
+  // backend). Numa avaliação recém-criada ou editada (mudar a hora da inspeção
+  // apaga o clima da API e o busca de novo), lê de novo algumas vezes.
+  const aguardaClima = Boolean(estado?.nova || estado?.editada);
   const semClima = avaliacao && !temClima(avaliacao);
   const [tentativasClima, setTentativasClima] = useState(0);
   useEffect(() => {
-    if (!estado?.nova || !semClima || tentativasClima >= 3) return;
+    if (!aguardaClima || !semClima || tentativasClima >= 3) return;
     const t = setTimeout(() => {
       setTentativasClima((n) => n + 1);
       void refetch();
     }, 3000);
     return () => clearTimeout(t);
-  }, [estado?.nova, semClima, tentativasClima, refetch]);
+  }, [aguardaClima, semClima, tentativasClima, refetch]);
 
   const excluir = useMutation({
     mutationFn: () => escritas.excluirAvaliacao(coloniaId, id),

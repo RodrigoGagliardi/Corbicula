@@ -451,7 +451,7 @@ export function FormularioAvaliacao({
           <p className="flex items-start gap-2 rounded-xl bg-sky-50 px-3 py-2 text-sm text-sky-900 dark:bg-sky-950/50 dark:text-sky-200">
             <CloudSun className="mt-0.5 size-4 shrink-0" aria-hidden />
             {editando
-              ? "O clima registrado na inspeção é mantido. Fotos podem ser adicionadas na página da avaliação."
+              ? "Se a hora da inspeção mudar, o clima da Open-Meteo é apagado e buscado de novo para a nova data (sem conexão, só depois da sincronização); se a busca falhar, fica vazio. O clima informado à mão é mantido. Fotos podem ser adicionadas na página da avaliação."
               : "Temperatura, umidade e condição do tempo são preenchidas automaticamente pela Open-Meteo, a partir das coordenadas da colônia ou do meliponário."}
           </p>
         </Cartao>

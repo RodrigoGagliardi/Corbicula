@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify/types/instance";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { prisma } from "../../src/config/database";
@@ -11,6 +12,15 @@ import {
   novoUsuario,
   type Cliente,
 } from "../helpers";
+
+// O enriquecimento real roda, mas embrulhado num vi.fn: os testes esperam a
+// promessa de cada chamada (sem pausas arbitrárias) e conferem se houve chamada.
+vi.mock("../../src/services/weather.service", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../src/services/weather.service")>();
+  return { ...original, enriquecerComClima: vi.fn(original.enriquecerComClima) };
+});
+const enriquecimento = vi.mocked(enriquecerComClima);
+const aguardarEnriquecimentos = () => Promise.all(enriquecimento.mock.results.map((r) => r.value));
 
 let app: FastifyInstance;
 let api: Cliente;
@@ -346,14 +356,18 @@ describe("avaliações — procedência do clima", () => {
     vi.unstubAllGlobals();
   });
 
-  function mockOpenMeteo(quando: Date, temp: number, umid: number, code: number) {
+  // `segurar`: a resposta só chega quando essa promessa resolver.
+  function mockOpenMeteo(quando: Date, temp: number, umid: number, code: number, segurar?: Promise<void>) {
     const hora = quando.toISOString().slice(0, 13);
-    const fn = vi.fn(async (_url: string) => ({
-      ok: true,
-      json: async () => ({
-        hourly: { time: [`${hora}:00`], temperature_2m: [temp], relative_humidity_2m: [umid], weather_code: [code] },
-      }),
-    }));
+    const fn = vi.fn(async (_url: string) => {
+      await segurar;
+      return {
+        ok: true,
+        json: async () => ({
+          hourly: { time: [`${hora}:00`], temperature_2m: [temp], relative_humidity_2m: [umid], weather_code: [code] },
+        }),
+      };
+    });
     vi.stubGlobal("fetch", fn);
     return fn;
   }
@@ -362,6 +376,8 @@ describe("avaliações — procedência do clima", () => {
   async function avaliacaoComCoordenada(extra: Record<string, unknown> = {}) {
     const col = await criarColonia(api);
     const av = await criarAvaliacao(api, col.id, [{ parametroId: params[0]!, classificacao: bom }], extra);
+    // O enriquecimento da criação (sem coordenadas) termina antes de elas entrarem.
+    await aguardarEnriquecimentos();
     coord += 1;
     await prisma.colonia.update({
       where: { id: col.id },
@@ -430,6 +446,233 @@ describe("avaliações — procedência do clima", () => {
     const res = await criarAvaliacao(api, coloniaId, [{ parametroId: params[0]!, classificacao: bom }]);
     const lida = await api.get(`/colonias/${coloniaId}/avaliacoes/${res.body.id}`);
     expect(lida.body).toMatchObject({ temperatura: null, umidade: null, condicaoClimatica: null, climaFonte: null });
+  });
+
+  // ── Data editada: o clima da API é buscado de novo para a nova hora UTC ──
+
+  const SEM_CLIMA = { temperatura: null, umidade: null, condicaoClimatica: null, climaFonte: null };
+  const lerClima = (id: string) =>
+    prisma.avaliacao.findUniqueOrThrow({
+      where: { id },
+      select: { temperatura: true, umidade: true, condicaoClimatica: true, climaFonte: true },
+    });
+
+  async function comClimaDaApi(quando: Date) {
+    const a = await avaliacaoComCoordenada({ dataAvaliacao: quando.toISOString() });
+    mockOpenMeteo(quando, 15, 75, 3);
+    await enriquecerComClima(a.id, a.coloniaId, quando);
+    expect(await lerClima(a.id)).toMatchObject({ temperatura: 15, umidade: 75, condicaoClimatica: "nublado" });
+    return { ...a, url: `/colonias/${a.coloniaId}/avaliacoes/${a.id}` };
+  }
+
+  it("data editada para outra hora: o clima antigo sai no update, sem esperar a API, e o da nova data entra", async () => {
+    const recente = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const a = await comClimaDaApi(recente);
+    expect((await lerClima(a.id)).climaFonte).toBe("api_previsao");
+
+    // A API só responde quando o teste liberar: se o PATCH esperasse por ela, travaria.
+    let liberar!: () => void;
+    const segurar = new Promise<void>((r) => (liberar = r));
+    const nova = new Date("2025-06-12T09:40:00.000Z");
+    const fetch = mockOpenMeteo(nova, 9.5, 88, 61, segurar);
+
+    const res = await api.patch(a.url, { dataAvaliacao: nova.toISOString() });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ dataAvaliacao: nova.toISOString(), ...SEM_CLIMA });
+
+    liberar();
+    await vi.waitFor(async () =>
+      expect(await lerClima(a.id)).toEqual({
+        temperatura: 9.5,
+        umidade: 88,
+        condicaoClimatica: "chuvoso",
+        climaFonte: "api_historico",
+      })
+    );
+    expect(String(fetch.mock.calls[0]![0])).toContain("archive-api.open-meteo.com/v1/archive");
+  });
+
+  it("busca da data antiga que responde depois da edição não grava: vale a da nova data", async () => {
+    const a = await avaliacaoComCoordenada({ dataAvaliacao: "2025-07-10T13:00:00.000Z" });
+    let liberarAntiga!: () => void;
+    let liberarNova!: () => void;
+    const segurarAntiga = new Promise<void>((r) => (liberarAntiga = r));
+    const segurarNova = new Promise<void>((r) => (liberarNova = r));
+    const resposta = (hora: string, temp: number) => ({
+      ok: true,
+      json: async () => ({
+        hourly: { time: [`${hora}:00`], temperature_2m: [temp], relative_humidity_2m: [50], weather_code: [0] },
+      }),
+    });
+    const fetch = vi.fn(async (url: string) => {
+      if (url.includes("start_date=2025-07-10")) {
+        await segurarAntiga;
+        return resposta("2025-07-10T13", 30);
+      }
+      await segurarNova;
+      return resposta("2025-07-12T08", 11);
+    });
+    vi.stubGlobal("fetch", fetch);
+
+    // A busca da data antiga fica no ar enquanto a data é editada para outra hora.
+    const antiga = enriquecerComClima(a.id, a.coloniaId, new Date("2025-07-10T13:00:00.000Z"));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await api.patch(`/colonias/${a.coloniaId}/avaliacoes/${a.id}`, { dataAvaliacao: "2025-07-12T08:20:00.000Z" });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+
+    // Ordem ruim: a antiga responde primeiro, com o clima ainda vazio.
+    liberarAntiga();
+    await antiga;
+    expect(await lerClima(a.id)).toEqual(SEM_CLIMA);
+
+    liberarNova();
+    await aguardarEnriquecimentos();
+    expect(await lerClima(a.id)).toEqual({
+      temperatura: 11,
+      umidade: 50,
+      condicaoClimatica: "ensolarado",
+      climaFonte: "api_historico",
+    });
+  });
+
+  it("reenviar o clima da API junto com a nova data não o torna digitado: busca de novo", async () => {
+    const a = await comClimaDaApi(new Date("2025-06-10T13:00:00.000Z"));
+    const nova = new Date("2025-06-14T17:00:00.000Z");
+    mockOpenMeteo(nova, 26, 55, 0);
+    const res = await api.patch(a.url, {
+      dataAvaliacao: nova.toISOString(),
+      temperatura: 15,
+      umidade: 75,
+      condicaoClimatica: "nublado",
+    });
+    expect(res.body).toMatchObject(SEM_CLIMA);
+    await vi.waitFor(async () =>
+      expect(await lerClima(a.id)).toEqual({
+        temperatura: 26,
+        umidade: 55,
+        condicaoClimatica: "ensolarado",
+        climaFonte: "api_historico",
+      })
+    );
+  });
+
+  it("clima digitado: editar a data não apaga nem busca", async () => {
+    const a = await avaliacaoComCoordenada({ dataAvaliacao: "2025-06-10T13:00:00.000Z", temperatura: 20 });
+    const fetch = mockOpenMeteo(new Date("2025-06-11T13:00:00.000Z"), 10, 99, 61);
+    const chamadas = enriquecimento.mock.calls.length;
+
+    const res = await api.patch(`/colonias/${a.coloniaId}/avaliacoes/${a.id}`, {
+      dataAvaliacao: "2025-06-11T13:00:00.000Z",
+    });
+    expect(res.body).toMatchObject({ temperatura: 20, umidade: null, climaFonte: "digitado" });
+    expect(enriquecimento.mock.calls.length).toBe(chamadas);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("avaliação sem clima: editar a data busca o clima da nova data", async () => {
+    // As coordenadas entraram depois da criação: a avaliação nunca teve clima.
+    const a = await avaliacaoComCoordenada({ dataAvaliacao: "2025-06-10T13:00:00.000Z" });
+    expect(await lerClima(a.id)).toEqual(SEM_CLIMA);
+    const nova = new Date("2025-06-15T08:00:00.000Z");
+    mockOpenMeteo(nova, 12, 90, 0);
+
+    await api.patch(`/colonias/${a.coloniaId}/avaliacoes/${a.id}`, { dataAvaliacao: nova.toISOString() });
+    await vi.waitFor(async () =>
+      expect(await lerClima(a.id)).toEqual({
+        temperatura: 12,
+        umidade: 90,
+        condicaoClimatica: "ensolarado",
+        climaFonte: "api_historico",
+      })
+    );
+  });
+
+  it("mesma hora UTC (minutos e segundos diferentes): o clima fica e nada é buscado", async () => {
+    const a = await comClimaDaApi(new Date("2025-06-10T13:00:00.000Z"));
+    const chamadas = enriquecimento.mock.calls.length;
+    const res = await api.patch(a.url, {
+      dataAvaliacao: "2025-06-10T13:47:12.000Z",
+      temperatura: 15,
+      umidade: 75,
+      condicaoClimatica: "nublado",
+    });
+    expect(res.body).toMatchObject({
+      dataAvaliacao: "2025-06-10T13:47:12.000Z",
+      temperatura: 15,
+      climaFonte: "api_historico",
+    });
+    expect(enriquecimento.mock.calls.length).toBe(chamadas);
+  });
+
+  it("nova data e clima alterado no mesmo PATCH: valem os valores enviados (digitado), sem busca", async () => {
+    const a = await comClimaDaApi(new Date("2025-06-10T13:00:00.000Z"));
+    const chamadas = enriquecimento.mock.calls.length;
+    const res = await api.patch(a.url, { dataAvaliacao: "2025-06-10T18:00:00.000Z", temperatura: 25 });
+    expect(res.body).toMatchObject({
+      temperatura: 25,
+      umidade: 75,
+      condicaoClimatica: "nublado",
+      climaFonte: "digitado",
+    });
+    expect(enriquecimento.mock.calls.length).toBe(chamadas);
+  });
+
+  it("busca da nova data falha: a avaliação fica sem clima (nunca o de outro momento)", async () => {
+    const a = await comClimaDaApi(new Date("2025-06-10T13:00:00.000Z"));
+    const fetch = vi.fn(async () => ({ ok: false, json: async () => ({}) }));
+    vi.stubGlobal("fetch", fetch);
+
+    await api.patch(a.url, { dataAvaliacao: "2025-06-20T13:00:00.000Z" });
+    await aguardarEnriquecimentos();
+    expect(fetch).toHaveBeenCalled();
+    expect(await lerClima(a.id)).toEqual(SEM_CLIMA);
+  });
+
+  it("pelo /sync vale a mesma regra", async () => {
+    const a = await comClimaDaApi(new Date("2025-06-10T13:00:00.000Z"));
+    const nova = new Date("2025-06-21T16:00:00.000Z");
+    mockOpenMeteo(nova, 19, 60, 0);
+
+    const res = await api.post("/sync", {
+      operacoes: [
+        {
+          id: randomUUID(),
+          tipo: "avaliacao",
+          operacao: "update",
+          entidadeId: a.id,
+          coloniaId: a.coloniaId,
+          criadoEm: new Date().toISOString(),
+          dados: { dataAvaliacao: nova.toISOString() },
+        },
+      ],
+    });
+    expect(res.body.resultados[0].status).toBe("aplicado");
+    await vi.waitFor(async () =>
+      expect(await lerClima(a.id)).toEqual({
+        temperatura: 19,
+        umidade: 60,
+        condicaoClimatica: "ensolarado",
+        climaFonte: "api_historico",
+      })
+    );
+  });
+
+  it("sem coordenada na colônia nem no meliponário: nenhuma chamada externa e clima vazio", async () => {
+    const criada = await criarAvaliacao(api, coloniaId, [{ parametroId: params[0]!, classificacao: bom }]);
+    await aguardarEnriquecimentos();
+    const fetch = vi.fn(async () => {
+      throw new Error("a rede não deveria ser usada");
+    });
+    vi.stubGlobal("fetch", fetch);
+    const chamadas = enriquecimento.mock.calls.length;
+
+    await api.patch(`/colonias/${coloniaId}/avaliacoes/${criada.body.id}`, {
+      dataAvaliacao: "2026-02-03T15:00:00.000Z",
+    });
+    expect(enriquecimento.mock.calls.length).toBe(chamadas + 1);
+    await aguardarEnriquecimentos();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await lerClima(criada.body.id)).toEqual(SEM_CLIMA);
   });
 });
 
