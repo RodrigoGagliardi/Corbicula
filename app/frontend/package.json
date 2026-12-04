@@ -9,6 +9,7 @@
     "preview": "vite preview --host 0.0.0.0",
     "typecheck": "tsc -b",
     "test": "vitest run",
+    "verificar-sw": "node scripts/verificar-sw.mjs",
     "icones": "node scripts/gerar-icones.mjs"
   },
   "dependencies": {
