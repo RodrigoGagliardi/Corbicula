@@ -9,7 +9,7 @@
 > de encerrar a tarefa. Se encontrar divergência entre este documento e o disco,
 > o disco é a verdade — corrija o documento para refletir o real.
 
-**Última sincronização (12/11/2026):** backend do MVP completo (inclui fotos, produções, exportação, sync offline, histórico geral de avaliações e dados de desfecho) com 221 testes automatizados (Vitest) e CI no GitHub Actions. Frontend em `app/frontend/` (React + Vite + PWA) com as telas do MVP (colônias com mapa, avaliações, parâmetros, produção, calendário, alertas, configurações e páginas públicas) e o modo offline completo (`services/offline/`, Service Worker em `src/sw.ts`), com 361 testes em 37 arquivos; ainda sem CI do frontend.
+**Última sincronização (12/11/2026):** backend do MVP completo (inclui fotos, produções, exportação, sync offline, histórico geral de avaliações e dados de desfecho) com 221 testes automatizados (Vitest) e CI no GitHub Actions. Frontend em `app/frontend/` (React + Vite + PWA) com as telas do MVP (colônias com mapa, avaliações, parâmetros, produção, calendário, alertas, configurações e páginas públicas) e o modo offline completo (`services/offline/`, Service Worker em `src/sw.ts`), com testes em Vitest e CI no GitHub Actions (desde 04/12/2026).
 
 ---
 
@@ -26,7 +26,8 @@ CORBICULA/
 ├── .husky/                    # git hooks (pre-commit + commitlint no commit-msg)
 ├── .github/
 │   └── workflows/
-│       └── backend-tests.yml  # CI: typecheck + testes do backend (Postgres como service)
+│       ├── backend-tests.yml  # CI: typecheck + testes do backend (Postgres como service)
+│       └── frontend-tests.yml # CI: typecheck + testes + build + teste de fumaça do Service Worker
 ├── .vscode/
 │   └── settings.json          # associa *.css ao modo Tailwind (autocomplete do Tailwind v4)
 ├── CLAUDE.md                  # contexto vivo do projeto (lido pelo Claude Code; ignorado no git)
@@ -180,7 +181,8 @@ app/frontend/
 ├── public/
 │   └── icons/                 # logos oficiais (Logo Corbicula*.png) + favicon.svg e ícones PWA gerados
 ├── scripts/
-│   └── gerar-icones.mjs       # gera favicon.svg + PNGs do PWA a partir da geometria do logo (npm run icones)
+│   ├── gerar-icones.mjs       # gera favicon.svg + PNGs do PWA a partir da geometria do logo (npm run icones)
+│   └── verificar-sw.mjs       # teste de fumaça do dist/sw.js gerado pelo build (npm run verificar-sw; roda no CI)
 ├── src/
 │   ├── components/
 │   │   ├── ui/                # Botao, Campo, Cartao, Estados (carregando/erro/vazio)
@@ -270,7 +272,7 @@ Notas:
 - `VITE_API_URL` é a URL da API vista pelo **navegador** (padrão `http://localhost:3000`), não pela rede Docker.
 - Rotas públicas ficam na raiz (`/` é a landing page) dentro de `LayoutPublico`; as privadas ficam sob `/app/*` dentro de `AppLayout`. Endereços antigos sem `/app` redirecionam.
 - Telas planejadas e ainda não implementadas têm rota e mostram `EmConstrucao` com o conteúdo de `telasPlanejadas.ts`. A situação de cada tela está em `docs/telas.md`.
-- `services/offline/` tem a base local, o pull incremental e as leituras offline: online as telas leem da API; sem conexão, as queries de `hooks/useDados.ts` com cópia local (colônias, avaliações, histórico, produções, parâmetros, espécies) leem o banco local no mesmo formato da rota REST, e o perfil vem da sessão. Alertas, resumo/relatório de produção, templates e fotos só existem no servidor e mostram aviso de conexão. Criar, editar e excluir colônias, avaliações e colheitas passam por `services/offline/escrita.ts`: online vão pela API REST; offline (ou com falha de rede, ou com pendência relacionada) viram operações na fila do IndexedDB, aplicadas na hora à cópia local e enviadas pelo `POST /sync` ao reconectar, ao abrir o app, ao voltar para ele, logo após a escrita, pelo indicador de conexão e, com o app fechado, pelo Background Sync onde o navegador oferece (`segundoPlano.ts`, `sw.ts`). Antes de enfileirar, `validacoes.ts` aplica as regras do servidor com as mesmas mensagens. Fotos anexadas offline ficam guardadas (`fotos.ts`) e sobem depois do `/sync`. Conflitos em campos diferentes se juntam sozinhos (`juncao.ts`); no mesmo campo ou numa recusa do servidor, viram decisões na tela de Sincronização (`decisoes.ts`). Sair da conta apaga os dados locais do usuário (`sessao.ts`), com aviso quando há pendências; o 401 só encerra a sessão. Demonstração em `docs/demonstracao-offline.md`. Ainda não existem: as análises e o CI do frontend. Testes ao lado do código (37 arquivos): `utils/*.test.ts`, `components/{features,layout,ui}/*.test.tsx`, `pages/{avaliacoes,colonias,configuracoes,producao}/*.test.tsx`, `services/offline/*.test.ts`, `services/api/*.test.ts` e `hooks/useCargaLocal.test.ts`.
+- `services/offline/` tem a base local, o pull incremental e as leituras offline: online as telas leem da API; sem conexão, as queries de `hooks/useDados.ts` com cópia local (colônias, avaliações, histórico, produções, parâmetros, espécies) leem o banco local no mesmo formato da rota REST, e o perfil vem da sessão. Alertas, resumo/relatório de produção, templates e fotos só existem no servidor e mostram aviso de conexão. Criar, editar e excluir colônias, avaliações e colheitas passam por `services/offline/escrita.ts`: online vão pela API REST; offline (ou com falha de rede, ou com pendência relacionada) viram operações na fila do IndexedDB, aplicadas na hora à cópia local e enviadas pelo `POST /sync` ao reconectar, ao abrir o app, ao voltar para ele, logo após a escrita, pelo indicador de conexão e, com o app fechado, pelo Background Sync onde o navegador oferece (`segundoPlano.ts`, `sw.ts`). Antes de enfileirar, `validacoes.ts` aplica as regras do servidor com as mesmas mensagens. Fotos anexadas offline ficam guardadas (`fotos.ts`) e sobem depois do `/sync`. Conflitos em campos diferentes se juntam sozinhos (`juncao.ts`); no mesmo campo ou numa recusa do servidor, viram decisões na tela de Sincronização (`decisoes.ts`). Sair da conta apaga os dados locais do usuário (`sessao.ts`), com aviso quando há pendências; o 401 só encerra a sessão. Demonstração em `docs/demonstracao-offline.md`. Ainda não existem as análises. Testes ao lado do código: `utils/*.test.ts`, `components/{features,layout,ui}/*.test.tsx`, `pages/{avaliacoes,colonias,configuracoes,producao}/*.test.tsx`, `services/offline/*.test.ts`, `services/api/*.test.ts` e `hooks/useCargaLocal.test.ts`.
 - `watch.usePolling` no Vite é necessário para o hot reload funcionar com bind mount do Windows dentro do Docker.
 
 ---
@@ -403,3 +405,5 @@ Notas:
 - **[2026-11-17 — Cores de status e modo escuro]** — Frontend: paleta "Floresta" nas cores de status do score (`index.css`: tons 700 no claro, 400 no escuro dentro de `.dark`, e o token novo `--color-sobre-status` para o texto sobre a cor cheia); botões Bom/Médio/Ruim, marcadores do mapa e contadores de alertas usam `text-sobre-status`; o fundo dos selos de status ficou mais definido (`utils/score.ts`); o selo "Ruim" do detalhe da avaliação ganhou cores do modo escuro; o marcador "Sem avaliação" do mapa usa `text-background`. Novo `components/layout/SeletorTema.tsx` (+ teste): Claro, Escuro e Sistema lado a lado, o mesmo seletor no menu do app (variante `sidebar`) e no cabeçalho das páginas públicas (variante `pagina`), com a mesma preferência; `store/preferencias.ts` só consulta `matchMedia` dentro de `aplicarTema`.
 
 - **[2026-11-19 — Resolver todos os alertas]** — Backend: `POST /alertas/resolvidos/lote` (`{ chaves }`, 1 a 1000, cada chave com a validação de `chaveAlertaSchema`; `createMany` com `skipDuplicates`, idempotente) em `alertas.{types,repository,service,routes}.ts`, com testes em `tests/integration/alertas.test.ts`. Frontend: `alertasApi.resolverVarios` (blocos de até 1000 chaves, o limite do servidor) e o botão "Resolver todos" na Central de Alertas (`pages/Alertas.tsx`, + `Alertas.test.tsx`), com confirmação e atualização otimista.
+
+- **[2026-12-04 — CI do frontend]** — `.github/workflows/frontend-tests.yml`: em push para `main`/`development` e em pull requests que alterem `app/frontend/`, roda `npm ci`, `typecheck`, `npm test` (Vitest), `npm run build` e `npm run verificar-sw` (Node 22). Novo `app/frontend/scripts/verificar-sw.mjs`: carrega o `dist/sw.js` no Node com um `self` simulado e confere o precache injetado (index.html, .js e .css), os ouvintes install/activate/fetch/message/sync, o fallback de navegação (`createHandlerBoundToURL` lança erro sem o index.html no precache) e o evento `sync` sem sessão ("sem-sessao"). Badge no README.

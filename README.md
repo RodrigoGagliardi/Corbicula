@@ -1,6 +1,7 @@
 # Corbicula
 
 [![Backend — testes](https://github.com/RodrigoGagliardi/Corbicula/actions/workflows/backend-tests.yml/badge.svg?branch=development)](https://github.com/RodrigoGagliardi/Corbicula/actions/workflows/backend-tests.yml)
+[![Frontend — testes](https://github.com/RodrigoGagliardi/Corbicula/actions/workflows/frontend-tests.yml/badge.svg?branch=development)](https://github.com/RodrigoGagliardi/Corbicula/actions/workflows/frontend-tests.yml)
 
 O Projeto Corbicula tem como principal objetivo a coleta e análise de dados de colônias de abelhas do Rio Grande do Sul, podendo ser utilizado tanto para fins científicos da academia quanto para gerenciamento de meliponários de pequeno e médio porte.
 
@@ -127,7 +128,7 @@ make reset     # apaga os volumes e recria tudo (CUIDADO: apaga o banco)
 
 ## Executando os testes
 
-O backend tem uma suíte de 221 testes em [Vitest](https://vitest.dev/): testes unitários (cálculo de score, geração de CSV, integração com o clima) e testes de integração que exercitam a API completa (autenticação, conta e meliponário, colônias e genealogia, avaliações e histórico, alertas, parâmetros e templates, fotos, produção, exportação e sincronização).
+O backend tem uma suíte de 230 testes em [Vitest](https://vitest.dev/): testes unitários (cálculo de score, geração de CSV, integração com o clima) e testes de integração que exercitam a API completa (autenticação, conta e meliponário, colônias e genealogia, avaliações e histórico, alertas, parâmetros e templates, fotos, produção, exportação e sincronização).
 
 ```
 docker compose exec backend npm test
@@ -149,9 +150,10 @@ No frontend, o typecheck, os testes e o build de produção rodam assim:
 docker compose exec frontend npm run typecheck
 docker compose exec frontend npx vitest run
 docker compose exec frontend npm run build
+docker compose exec frontend npm run verificar-sw
 ```
 
-São 361 testes em Vitest (`jsdom` + Testing Library, IndexedDB em memória com `fake-indexeddb`), ao lado do código: regras puras, telas e o ciclo completo de sincronização offline com a API simulada. O frontend ainda não tem CI.
+São 398 testes em Vitest (`jsdom` + Testing Library, IndexedDB em memória com `fake-indexeddb`), ao lado do código: regras puras, telas e o ciclo completo de sincronização offline com a API simulada. O `verificar-sw` é um teste de fumaça do Service Worker gerado pelo build: confere que o precache traz o app shell e que o `dist/sw.js` carrega e responde ao evento de Background Sync. Os quatro rodam automaticamente no GitHub Actions a cada push e pull request que altere o frontend.
 
 ## Dados e metodologia
 
