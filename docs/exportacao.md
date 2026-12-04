@@ -96,7 +96,7 @@ se repetem nessas linhas. É o formato *tidy* (pronto para `group_by`/pivot).
 | temperatura_c | número | °C, 1 casa decimal |
 | umidade_pct | número | Umidade relativa, % |
 | condicao_climatica | texto | `ensolarado`, `nublado`, `chuvoso` |
-| clima_fonte | texto | Procedência do clima: `api_previsao`, `api_historico`, `digitado` (vocabulário abaixo). Vazio = sem clima ou avaliação anterior a 06/11/2026 (não registrado). *Limite:* editar `data_avaliacao` não busca o clima de novo, então um valor da API (e sua `clima_fonte`) se refere à data/hora original da avaliação |
+| clima_fonte | texto | Procedência do clima: `api_previsao`, `api_historico`, `digitado` (vocabulário abaixo). Vazio = sem clima ou avaliação anterior a 06/11/2026 (não registrado). Editar `data_avaliacao` para outra hora UTC apaga o clima da API e o busca de novo para a nova data (desde 04/12/2026); se a busca falhar, fica vazio. *Limite:* uma avaliação com a data editada **antes** de 04/12/2026 pode ter mantido o clima (e a `clima_fonte` `api_*`) da data/hora original; esses registros não são identificáveis nem reconstituídos |
 | score_geral | inteiro | 0–100 (ver metodologia) |
 | status_geral | texto | `excelente`, `boa`, `atencao`, `critica` |
 | n_parametros | inteiro | Nº de parâmetros na avaliação (denominador do score) |
@@ -306,8 +306,13 @@ ERA5). `condicao_climatica` é derivada do código WMO 4677 (0–1 ensolarado;
 2–3, neblina e neve nublado; garoa, chuva, pancadas e trovoadas chuvoso). Dados
 climáticos: Open-Meteo.com, licença CC BY 4.0.
 A coluna `clima_fonte` indica a procedência de cada avaliação (desde
-06/11/2026). Quando o usuário informa o clima, a API não sobrescreve. Editar a
-data de uma avaliação não busca o clima de novo.
+06/11/2026). Quando o usuário informa o clima, a API não sobrescreve.
+Desde 04/12/2026, editar a data de uma avaliação para outra hora UTC apaga o
+clima da API e o busca de novo para a nova data (mesma regra pela rota REST e
+pelo `/sync`); clima digitado é mantido. Se a busca falhar ou não houver
+coordenada, a avaliação fica sem clima: nunca com o clima de outro momento.
+Avaliações com a data editada antes dessa correção podem ter mantido o clima da
+data original e não são reconstituídas.
 
 **Produção.** Quantidades em unidades diferentes (ml × g) nunca são somadas:
 converter volume em massa exige a densidade medida. O resumo

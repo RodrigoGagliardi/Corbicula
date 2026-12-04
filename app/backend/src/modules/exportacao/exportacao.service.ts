@@ -23,13 +23,17 @@ export const METODOLOGIA = {
     "temperatura (°C), umidade (% relativa) e condicao_climatica, quando não informados " +
     "manualmente, são obtidos automaticamente da Open-Meteo (Forecast ou Archive/ERA5) " +
     "para a hora UTC da avaliação e a coordenada da colônia (fallback: meliponário). " +
+    "Editar a data para outra hora UTC apaga o clima da API e o busca de novo para a nova data " +
+    "(o digitado é mantido); se a busca falhar, fica vazio. Avaliações com a data editada antes " +
+    "de 04/12/2026 podem ter o clima da data original. " +
     "Dados climáticos: Open-Meteo.com, licença CC BY 4.0.",
   producao:
     "quantidade na unidade indicada (ml ou g); unidades diferentes não devem ser somadas.",
   climaFonte:
     "clima_fonte: api_previsao (Open-Meteo Forecast), api_historico (Open-Meteo Archive/ERA5), " +
-    "digitado (o usuário informou ou alterou algum campo de clima); vazio = sem clima ou " +
-    "avaliação anterior ao registro da procedência (não registrado).",
+    "digitado (o usuário informou ou alterou algum campo de clima); vazio = sem clima (inclusive " +
+    "quando a busca para a data editada falhou) ou avaliação anterior ao registro da procedência " +
+    "(não registrado).",
   protocolo:
     "Cada avaliação guarda o protocolo vigente: parâmetros avaliados e texto dos critérios " +
     "Bom/Médio/Ruim aplicados (com o override da espécie da colônia). Conteúdo canônico " +

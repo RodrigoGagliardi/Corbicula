@@ -77,8 +77,21 @@ POST /colonias/:id/avaliacoes
       │  dataAvaliacao > 5 dias atrás → Archive API (ERA5)
       │
       └─ UPDATE avaliacao SET temperatura, umidade, condicaoClimatica
-         (só executado se clima ainda não foi preenchido manualmente)
+         (só executado se o clima continua vazio e a avaliação ainda está
+          na hora UTC consultada)
 ```
+
+**Edição da data (04/12/2026):** `PATCH` (ou update pelo `/sync`) que muda a
+hora UTC da inspeção (`toISOString().slice(0, 13)`, a resolução da consulta)
+numa avaliação cujo clima não é `digitado` grava temperatura, umidade,
+condição e `climaFonte` nulos no mesmo update e dispara o mesmo
+`void enriquecerComClima(...)` para a nova data. Clima digitado (antes ou no
+mesmo PATCH) nunca é apagado nem buscado de novo; mesma hora UTC não muda
+nada. Se a busca falhar, a avaliação fica sem clima (nunca com o de outro
+momento). Uma busca anterior que ainda esteja em andamento (da criação ou de
+outra edição, por exemplo create e update no mesmo `/sync`) não grava: o
+`UPDATE` do enriquecimento exige que a `dataAvaliacao` continue na hora UTC
+consultada. Regra em `avaliacoesService.atualizar` e `enriquecerComClima`.
 
 **Regra de ouro:** clima é sempre *enriquecimento automático*, nunca
 requisito. Se a API falhar ou não houver coordenada, a avaliação já está

@@ -194,7 +194,14 @@ export function atualizarAvaliacao(
   gerarId: () => string
 ): AvaliacaoServidor {
   const nova = copiarDefinidos(linha, dados, CAMPOS_AVALIACAO);
-  if (dados.dataAvaliacao !== undefined) nova.dataAvaliacao = iso(dados.dataAvaliacao);
+  if (dados.dataAvaliacao !== undefined) {
+    nova.dataAvaliacao = iso(dados.dataAvaliacao);
+    // Regra do servidor: outra hora UTC apaga o clima da API (ele é buscado de
+    // novo para a nova data depois da sincronização); o digitado fica.
+    if (nova.dataAvaliacao.slice(0, 13) !== iso(linha.dataAvaliacao).slice(0, 13) && linha.climaFonte !== "digitado") {
+      Object.assign(nova, { temperatura: null, umidade: null, condicaoClimatica: null, climaFonte: null });
+    }
+  }
   if (dados.acoesTomadas !== undefined) nova.acoesTomadas = dados.acoesTomadas ?? [];
   if (dados.parametros !== undefined) {
     // O servidor recalcula o score com o conjunto enviado; aqui, a prévia.

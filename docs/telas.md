@@ -635,6 +635,7 @@ Novembro 2024
 > alterado pelo usuário; os outros podem ter vindo da API). Avaliações anteriores a 06/11/2026 não têm
 > procedência e não mostram a linha. O crédito à Open-Meteo aparece sempre que houver algum valor de
 > clima (temperatura, umidade ou condição); códigos desconhecidos aparecem como vieram. O protocolo vigente (`protocoloId`) não aparece nesta tela; vai na exportação.
+> Sem clima, a tela lê a avaliação de novo algumas vezes (3, a cada 3 s) logo depois de criá-la e também logo depois de editá-la (04/12/2026: mudar a hora da inspeção apaga o clima da API e o busca de novo).
 
 **Seções:**
 
@@ -679,8 +680,10 @@ Novembro 2024
 
 > **Implementada (15/10/2026)** reaproveitando o formulário da Nova Avaliação, pré-preenchido. O
 > prazo de 7 dias conta a partir do registro (`createdAt`), igual ao servidor. Parâmetros
-> desativados depois da inspeção continuam editáveis nela. O score é recalculado; o clima registrado
-> é mantido; fotos são geridas no detalhe. Ainda **não** há histórico de edições.
+> desativados depois da inspeção continuam editáveis nela. O score é recalculado; fotos são geridas no detalhe.
+> Clima (04/12/2026): se a hora UTC da inspeção mudar, o clima da Open-Meteo é apagado e buscado
+> de novo para a nova data, em segundo plano (o detalhe lê a avaliação de novo algumas vezes, como
+> na criação); o clima digitado é mantido. Se a busca falhar, a avaliação fica sem clima. Ainda **não** há histórico de edições.
 > Desde 09/11/2026 os chips de motivo da inspeção e de cada ação vêm pré-preenchidos com o que foi
 > salvo; um motivo desmarcado vai como `null` (apagado). O protocolo da avaliação só muda se o
 > conjunto de parâmetros avaliados mudar (regra do servidor).
