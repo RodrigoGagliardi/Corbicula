@@ -58,7 +58,7 @@ Git
 Opcionalmente, para rodar comandos fora dos containers:
 
 ```
-Node.js 20.19+ (exigido pelo Vite 8)
+Node.js 22 (a mesma versão das imagens Docker e do CI)
 make (atalhos do makefile)
 ```
 
