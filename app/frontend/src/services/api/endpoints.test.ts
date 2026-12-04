@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../store/auth";
 import { API_URL } from "./client";
-import { syncApi } from "./endpoints";
+import { alertasApi, syncApi } from "./endpoints";
 
 // Contrato com o backend (GET /sync/alteracoes?desde=, app/backend/src/modules/sync).
 const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ servidorEm: "x" }), { status: 200 }));
@@ -16,6 +16,23 @@ afterEach(() => {
 });
 
 const urlPedida = () => fetchMock.mock.calls[0]![0];
+
+describe("alertasApi.resolverVarios", () => {
+  it("envia as chaves ao lote; mais de 1000 vão em blocos de 1000 (limite do servidor)", async () => {
+    // Respostas de uso único: o fetch dos outros testes continua o padrão.
+    fetchMock
+      .mockImplementationOnce(async () => new Response(null, { status: 204 }))
+      .mockImplementationOnce(async () => new Response(null, { status: 204 }));
+    const chaves = Array.from({ length: 1001 }, (_, i) => `score_baixo:${i}`);
+    await alertasApi.resolverVarios(chaves);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const corpos = fetchMock.mock.calls.map(([url, init]) => ({ url, n: (JSON.parse(String(init!.body)) as { chaves: string[] }).chaves.length }));
+    expect(corpos).toEqual([
+      { url: `${API_URL}/alertas/resolvidos/lote`, n: 1000 },
+      { url: `${API_URL}/alertas/resolvidos/lote`, n: 1 },
+    ]);
+  });
+});
 
 describe("syncApi.alteracoes", () => {
   it("sem desde: pede /sync/alteracoes sem query (carga completa)", async () => {

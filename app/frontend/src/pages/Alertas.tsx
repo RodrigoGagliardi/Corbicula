@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { BellOff, CalendarClock, Check, ClipboardCheck, Eye, HeartPulse, RotateCcw, TrendingDown, TriangleAlert, type LucideIcon } from "lucide-react";
+import { BellOff, CalendarClock, Check, CheckCheck, ClipboardCheck, Eye, HeartPulse, RotateCcw, TrendingDown, TriangleAlert, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { SeloScore } from "../components/features/SeloScore";
@@ -7,6 +7,7 @@ import { Botao, LinkBotao } from "../components/ui/Botao";
 import { CabecalhoPagina, Cartao } from "../components/ui/Cartao";
 import { AvisoSemConexao, Carregando, ErroCarregamento, MensagemErro } from "../components/ui/Estados";
 import { useAlertas } from "../hooks/useDados";
+import { useOnline } from "../hooks/useOnline";
 import { alertasApi } from "../services/api/endpoints";
 import type { Alerta, RespostaAlertas, TipoAlerta } from "../types/api";
 import { formatarData, tempoRelativo } from "../utils/format";
@@ -34,6 +35,7 @@ export function Alertas() {
   const incluirResolvidos = params.get("resolvidos") === "1";
   const filtroTipo = params.get("tipo") as TipoAlerta | null;
   const { data, isLoading, error, refetch } = useAlertas(incluirResolvidos);
+  const online = useOnline();
 
   const alterarParam = (chave: string, valor: string | null) =>
     setParams((p) => {
@@ -70,6 +72,36 @@ export function Alertas() {
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["colonias", "alertas"] }),
   });
 
+  // Resolver todos os abertos carregados (inclusive os que o filtro de tipo
+  // esconde), numa requisição só; também otimista, desfeito numa falha.
+  const resolverTodos = useMutation({
+    mutationFn: (abertos: Alerta[]) => alertasApi.resolverVarios(abertos.map((a) => a.chave)),
+    onMutate: async (abertos) => {
+      await queryClient.cancelQueries({ queryKey: ["colonias", "alertas"] });
+      const anteriores = queryClient.getQueriesData<RespostaAlertas>({ queryKey: ["colonias", "alertas"] });
+      const resolvendo = new Set(abertos.map((a) => a.chave));
+      for (const [chave, resposta] of anteriores) {
+        if (!resposta) continue;
+        const incluiResolvidos = (chave[2] as { incluirResolvidos?: boolean } | undefined)?.incluirResolvidos;
+        const afetados = resposta.alertas.filter((x) => resolvendo.has(x.chave) && !x.resolvido);
+        const alertas = resposta.alertas
+          .map((x) => (resolvendo.has(x.chave) ? { ...x, resolvido: true } : x))
+          .filter((x) => incluiResolvidos || !x.resolvido);
+        const totais = {
+          ...resposta.totais,
+          abertos: resposta.totais.abertos - afetados.length,
+          alta: resposta.totais.alta - afetados.filter((x) => x.gravidade === "alta").length,
+          media: resposta.totais.media - afetados.filter((x) => x.gravidade === "media").length,
+          resolvidos: resposta.totais.resolvidos + afetados.length,
+        };
+        queryClient.setQueryData(chave, { ...resposta, alertas, totais });
+      }
+      return { anteriores };
+    },
+    onError: (_e, _a, ctx) => ctx?.anteriores.forEach(([chave, valor]) => queryClient.setQueryData(chave, valor)),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["colonias", "alertas"] }),
+  });
+
   if (isLoading) return <><CabecalhoPagina titulo="Alertas" /><Carregando /></>;
   // Com o último resultado em cache, um refetch que falhou (ex.: offline) não o substitui.
   if (!data) return <><CabecalhoPagina titulo="Alertas" /><ErroCarregamento erro={error} tentarDeNovo={() => refetch()} /></>;
@@ -77,6 +109,20 @@ export function Alertas() {
   const { alertas, totais, criterios } = data;
   const contagem = (tipo: TipoAlerta) => alertas.filter((a) => a.tipo === tipo && !a.resolvido).length;
   const visiveis = alertas.filter((a) => !filtroTipo || a.tipo === filtroTipo);
+  const abertos = alertas.filter((a) => !a.resolvido);
+
+  const confirmarResolverTodos = () => {
+    const escondidos = abertos.filter((a) => filtroTipo && a.tipo !== filtroTipo).length;
+    const texto =
+      (abertos.length === 1 ? "Resolver o alerta aberto?" : `Resolver os ${abertos.length} alertas abertos?`) +
+      (escondidos === 0
+        ? ""
+        : abertos.length === 1
+          ? " Ele não aparece com o filtro atual."
+          : ` ${escondidos === 1 ? "1 deles não aparece" : `${escondidos} deles não aparecem`} com o filtro atual.`) +
+      " Cada um pode ser reaberto em \"Mostrar resolvidos\".";
+    if (window.confirm(texto)) resolverTodos.mutate(abertos);
+  };
 
   return (
     <>
@@ -103,18 +149,26 @@ export function Alertas() {
             </Filtro>
           ))}
         </div>
-        <label className="inline-flex items-center gap-2 text-sm text-muted-foreground">
-          <input
-            type="checkbox"
-            className="size-4 accent-primary"
-            checked={incluirResolvidos}
-            onChange={(e) => alterarParam("resolvidos", e.target.checked ? "1" : null)}
-          />
-          Mostrar resolvidos ({totais.resolvidos})
-        </label>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+            <input
+              type="checkbox"
+              className="size-4 accent-primary"
+              checked={incluirResolvidos}
+              onChange={(e) => alterarParam("resolvidos", e.target.checked ? "1" : null)}
+            />
+            Mostrar resolvidos ({totais.resolvidos})
+          </label>
+          {online && abertos.length > 0 && (
+            <Botao variante="secundario" tamanho="sm" carregando={resolverTodos.isPending} disabled={alternar.isPending} onClick={confirmarResolverTodos}>
+              <CheckCheck className="size-4" aria-hidden /> Resolver todos ({abertos.length})
+            </Botao>
+          )}
+        </div>
       </div>
 
       <MensagemErro erro={alternar.error} />
+      <MensagemErro erro={resolverTodos.error} />
 
       {visiveis.length === 0 ? (
         <Cartao className="flex flex-col items-center gap-2 py-10 text-center">
@@ -129,7 +183,7 @@ export function Alertas() {
         <ul className="space-y-3">
           {visiveis.map((a) => (
             <li key={a.chave}>
-              <CartaoAlerta alerta={a} pendente={alternar.isPending && alternar.variables?.chave === a.chave} aoAlternar={() => alternar.mutate(a)} />
+              <CartaoAlerta alerta={a} pendente={resolverTodos.isPending || (alternar.isPending && alternar.variables?.chave === a.chave)} aoAlternar={() => alternar.mutate(a)} />
             </li>
           ))}
         </ul>
