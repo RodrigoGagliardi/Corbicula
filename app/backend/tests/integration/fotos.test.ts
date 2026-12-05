@@ -1,5 +1,10 @@
+import { randomUUID } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
 import type { FastifyInstance } from "fastify/types/instance";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { fotosRepository } from "../../src/modules/fotos/fotos.repository";
+import { env } from "../../src/shared/env";
 import {
   PNG,
   criarApp,
@@ -35,6 +40,22 @@ async function avaliacaoCompleta() {
 
 async function arquivoExiste(url: string) {
   return (await app.inject({ method: "GET", url })).statusCode === 200;
+}
+
+// PNG com um sufixo único: identifica no disco os arquivos de um teste, mesmo
+// com outros arquivos de teste gravando fotos em paralelo.
+const conteudoUnico = () => Buffer.concat([PNG, Buffer.from(randomUUID())]);
+const png = (conteudo: Buffer) => ({ conteudo, tipo: "image/png" });
+
+async function arquivosComConteudo(conteudo: Buffer) {
+  const dir = path.join(env.UPLOADS_DIR, "fotos");
+  const nomes = await readdir(dir).catch(() => [] as string[]);
+  let iguais = 0;
+  for (const nome of nomes) {
+    const bytes = await readFile(path.join(dir, nome)).catch(() => null);
+    if (bytes?.equals(conteudo)) iguais += 1;
+  }
+  return iguais;
 }
 
 describe("fotos — regra de integridade", () => {
@@ -197,5 +218,175 @@ describe("fotos — ciclo de vida", () => {
     expect((await intruso.api.patch(`/fotos/${foto.id}`, { legenda: "x" })).status).toBe(404);
     expect((await intruso.api.delete(`/fotos/${foto.id}`)).status).toBe(404);
     expect((await intruso.api.get(`/fotos?coloniaId=${colonia.id}`)).body).toEqual([]);
+  });
+});
+
+describe("fotos — id gerado no aparelho (reenvio idempotente)", () => {
+  const CONFLITO = { error: "Já existe um registro com este id." };
+
+  it("primeiro envio com id: 201, a foto fica com esse id e o arquivo tem nome aleatório", async () => {
+    const colonia = await criarColonia(api);
+    const id = randomUUID();
+    const conteudo = conteudoUnico();
+    const res = await api.post("/fotos", formFoto({ id, coloniaId: colonia.id }, png(conteudo)));
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ id, coloniaId: colonia.id });
+    expect(res.body.url).toMatch(/^\/uploads\/fotos\/[0-9a-f-]{36}\.png$/);
+    expect(res.body.url).not.toContain(id);
+    expect(await arquivosComConteudo(conteudo)).toBe(1);
+  });
+
+  it("reenvio igual: 200 com a mesma foto, sem linha nem arquivo novos; a legenda do reenvio é ignorada", async () => {
+    const colonia = await criarColonia(api);
+    const id = randomUUID();
+    const conteudo = conteudoUnico();
+    const primeiro = await api.post("/fotos", formFoto({ id, coloniaId: colonia.id, legenda: "primeira" }, png(conteudo)));
+    expect(primeiro.status).toBe(201);
+
+    const reenvio = await api.post("/fotos", formFoto({ id, coloniaId: colonia.id, legenda: "outra" }, png(conteudo)));
+    expect(reenvio.status).toBe(200);
+    expect(reenvio.body).toEqual(primeiro.body);
+    expect(await arquivosComConteudo(conteudo)).toBe(1);
+    expect(await arquivoExiste(primeiro.body.url)).toBe(true);
+    expect((await api.get(`/fotos?coloniaId=${colonia.id}`)).body).toEqual([primeiro.body]);
+  });
+
+  it("reenvio igual compara o vínculo resolvido (FKs derivadas), não só os campos enviados", async () => {
+    const { avaliacao, parametroAvaliado } = await avaliacaoCompleta();
+    const id = randomUUID();
+    const primeiro = await api.post("/fotos", formFoto({ id, avaliacaoParametroId: parametroAvaliado.id }));
+    expect(primeiro.status).toBe(201);
+    const reenvio = await api.post(
+      "/fotos",
+      formFoto({ id, avaliacaoParametroId: parametroAvaliado.id, avaliacaoId: avaliacao.id })
+    );
+    expect(reenvio.status).toBe(200);
+    expect(reenvio.body).toEqual(primeiro.body);
+    // Mesma avaliação, sem o parâmetro: é outro vínculo.
+    expect((await api.post("/fotos", formFoto({ id, avaliacaoId: avaliacao.id }))).status).toBe(409);
+  });
+
+  it("mesmo id com outro vínculo: 409 e a foto continua como estava", async () => {
+    const colonia = await criarColonia(api);
+    const outra = await criarColonia(api);
+    const id = randomUUID();
+    const conteudo = conteudoUnico();
+    const primeiro = await api.post("/fotos", formFoto({ id, coloniaId: colonia.id }, png(conteudo)));
+
+    const res = await api.post("/fotos", formFoto({ id, coloniaId: outra.id }, png(conteudo)));
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual(CONFLITO);
+    expect(await arquivosComConteudo(conteudo)).toBe(1);
+    expect((await api.get(`/fotos?coloniaId=${outra.id}`)).body).toEqual([]);
+    expect((await api.get(`/fotos/${id}`)).body).toEqual(primeiro.body);
+  });
+
+  it("id de foto de outra conta: 409 sem nenhum dado da foto dela", async () => {
+    const colonia = await criarColonia(api);
+    const id = randomUUID();
+    const conteudo = conteudoUnico();
+    const dela = await api.post("/fotos", formFoto({ id, coloniaId: colonia.id, legenda: "particular" }, png(conteudo)));
+
+    const intruso = await novoUsuario(app);
+    const propria = await criarColonia(intruso.api);
+    const res = await intruso.api.post("/fotos", formFoto({ id, coloniaId: propria.id }, png(conteudo)));
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual(CONFLITO);
+    expect(await arquivosComConteudo(conteudo)).toBe(1);
+    expect((await api.get(`/fotos/${id}`)).body).toEqual(dela.body);
+    expect((await intruso.api.get(`/fotos?coloniaId=${propria.id}`)).body).toEqual([]);
+  });
+
+  it("sem id (app antigo): como hoje, cada envio cria uma foto com id do servidor", async () => {
+    const colonia = await criarColonia(api);
+    const conteudo = conteudoUnico();
+    const a = await api.post("/fotos", formFoto({ coloniaId: colonia.id }, png(conteudo)));
+    const b = await api.post("/fotos", formFoto({ coloniaId: colonia.id }, png(conteudo)));
+    expect([a.status, b.status]).toEqual([201, 201]);
+    expect(a.body.id).not.toBe(b.body.id);
+    expect(await arquivosComConteudo(conteudo)).toBe(2);
+  });
+
+  it("id malformado: 400 e nenhum arquivo gravado", async () => {
+    const colonia = await criarColonia(api);
+    const conteudo = conteudoUnico();
+    const res = await api.post("/fotos", formFoto({ id: "abc", coloniaId: colonia.id }, png(conteudo)));
+    expect(res.status).toBe(400);
+    expect(await arquivosComConteudo(conteudo)).toBe(0);
+  });
+
+  it("reenvio de foto cuja colônia foi excluída: 404 (as validações vêm antes do id)", async () => {
+    const colonia = await criarColonia(api);
+    const id = randomUUID();
+    expect((await api.post("/fotos", formFoto({ id, coloniaId: colonia.id }))).status).toBe(201);
+    await api.delete(`/colonias/${colonia.id}`);
+    expect((await api.post("/fotos", formFoto({ id, coloniaId: colonia.id }))).status).toBe(404);
+  });
+
+  it("dois envios simultâneos do mesmo id: um cria (201), o outro é reenvio (200); uma linha, um arquivo", async () => {
+    const colonia = await criarColonia(api);
+    const id = randomUUID();
+    const conteudo = conteudoUnico();
+    const enviar = () => api.post("/fotos", formFoto({ id, coloniaId: colonia.id }, png(conteudo)));
+    const respostas = await Promise.all([enviar(), enviar()]);
+
+    expect(respostas.map((r) => r.status).sort()).toEqual([200, 201]);
+    expect(respostas[0]!.body).toEqual(respostas[1]!.body);
+    expect((await api.get(`/fotos?coloniaId=${colonia.id}`)).body).toHaveLength(1);
+    expect(await arquivosComConteudo(conteudo)).toBe(1); // o arquivo do perdedor foi apagado
+  });
+
+  it("dois envios simultâneos do mesmo id com vínculos diferentes: um cria (201), o outro 409; um arquivo", async () => {
+    const colonia = await criarColonia(api);
+    const outra = await criarColonia(api);
+    const id = randomUUID();
+    const conteudo = conteudoUnico();
+    const respostas = await Promise.all([
+      api.post("/fotos", formFoto({ id, coloniaId: colonia.id }, png(conteudo))),
+      api.post("/fotos", formFoto({ id, coloniaId: outra.id }, png(conteudo))),
+    ]);
+
+    expect(respostas.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(await arquivosComConteudo(conteudo)).toBe(1);
+  });
+
+  // Corrida forçada: a checagem antes do insert não vê a foto (como se o outro
+  // envio ainda não tivesse gravado) e o insert dá P2002.
+  async function reenvioComCorrida(campos: Record<string, string>, conteudo: Buffer) {
+    const espiao = vi.spyOn(fotosRepository, "buscarComDono").mockResolvedValueOnce(null);
+    try {
+      const res = await api.post("/fotos", formFoto(campos, png(conteudo)));
+      expect(espiao).toHaveBeenCalledTimes(2); // antes do insert (simulada) e depois do P2002
+      return res;
+    } finally {
+      espiao.mockRestore();
+    }
+  }
+
+  it("P2002 no insert com o mesmo vínculo: 200 com a foto existente; o arquivo do perdedor é apagado", async () => {
+    const colonia = await criarColonia(api);
+    const id = randomUUID();
+    const conteudo = conteudoUnico();
+    const primeiro = await api.post("/fotos", formFoto({ id, coloniaId: colonia.id }, png(conteudo)));
+
+    const res = await reenvioComCorrida({ id, coloniaId: colonia.id }, conteudo);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(primeiro.body);
+    expect((await api.get(`/fotos?coloniaId=${colonia.id}`)).body).toEqual([primeiro.body]);
+    expect(await arquivosComConteudo(conteudo)).toBe(1);
+  });
+
+  it("P2002 no insert com outro vínculo: 409 e nenhum arquivo a mais", async () => {
+    const colonia = await criarColonia(api);
+    const outra = await criarColonia(api);
+    const id = randomUUID();
+    const conteudo = conteudoUnico();
+    await api.post("/fotos", formFoto({ id, coloniaId: colonia.id }, png(conteudo)));
+
+    const res = await reenvioComCorrida({ id, coloniaId: outra.id }, conteudo);
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual(CONFLITO);
+    expect((await api.get(`/fotos?coloniaId=${outra.id}`)).body).toEqual([]);
+    expect(await arquivosComConteudo(conteudo)).toBe(1);
   });
 });

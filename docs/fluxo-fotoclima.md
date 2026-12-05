@@ -186,6 +186,22 @@ O usuário não espera o upload terminar para continuar.
 Ordem ao reconectar: primeiro `POST /sync` (cria colônias/avaliações/colheitas
 com os UUIDs gerados no cliente); depois cada foto via `POST /fotos`
 referenciando esses mesmos UUIDs.
+Envio idempotente (05/12/2026): a foto também tem um id gerado no aparelho, uma
+vez só, antes da primeira tentativa (o envio online e a cópia guardada depois de
+uma falha transitória usam o mesmo), e ele vai no campo `id` do multipart. Se a
+resposta se perde depois de o servidor gravar, o reenvio do mesmo id, pelo mesmo
+usuário e para o mesmo vínculo (o resolvido, com as FKs derivadas), volta **200**
+com a foto existente, sem linha nem arquivo novos (a legenda do reenvio é
+ignorada), e a foto sai do aparelho; foto nova volta **201**. O mesmo id com
+outro vínculo, ou id de foto de outra conta, volta **409** "Já existe um registro
+com este id." (sem nada da foto existente; no app a foto para como recusada).
+As validações (formato, tamanho, vínculos e posse) vêm antes: o reenvio de uma
+foto cujo registro foi excluído continua 404. Dois envios simultâneos do mesmo
+id: o insert do segundo falha por chave duplicada, o arquivo que ele gravou é
+apagado e a mesma regra é aplicada (200 ou 409). Sem `id` (app antigo), o
+servidor gera o id, como antes. Limite da transição: uma foto guardada no
+aparelho antes desta versão, depois de um envio online que o servidor gravou com
+o id dele, ainda pode duplicar uma vez (o id da cópia guardada é outro).
 
 **3. Câmera direto, sem sair do fluxo**
 No mobile, `<input type="file" accept="image/*" capture="environment">`
@@ -211,7 +227,8 @@ Como a foto pode referenciar colônia, avaliação, parâmetro avaliado OU colhe
 Como o projeto roda em Docker local:
 - Fotos vão para o volume Docker `backend_uploads` (`/app/uploads/fotos/<uuid>.<ext>`)
 - Caminho público salvo em `fotos.url` (`/uploads/fotos/<uuid>.<ext>`), servido
-  estaticamente pelo backend; nome UUID aleatório, não adivinhável
+  estaticamente pelo backend; nome UUID aleatório, não adivinhável, gerado no
+  servidor (nunca o id da foto enviado pelo aparelho)
 - Formatos aceitos: JPEG, PNG, WebP (HEIC deve ser convertido no cliente); limite
   de 5 MB no servidor
 - Excluir foto, colônia, avaliação ou colheita remove também os arquivos do disco

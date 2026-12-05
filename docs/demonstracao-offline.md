@@ -100,7 +100,7 @@ SELECT tipo, operacao, resultado, "criadoNoCliente" FROM sync_queue ORDER BY "cr
 - **Clima:** temperatura, umidade e condição preenchidas, com `climaFonte` `api_previsao` ou `api_historico`. Esse preenchimento é assíncrono e pode levar alguns segundos.
 - **Foto:** aparece ligada à avaliação certa.
 - **Colheita:** está na tabela de produções.
-- **Nada duplicado:** o número de avaliações e colheitas é o de registros criados, mesmo que a conexão tenha caído no meio. Os envios usam o id gerado no aparelho, e um reenvio volta como `duplicado`.
+- **Nada duplicado:** o número de avaliações e colheitas é o de registros criados, mesmo que a conexão tenha caído no meio. Os envios usam o id gerado no aparelho, e um reenvio volta como `duplicado`. Fotos também: cada uma sobe pelo `POST /fotos` com o id gerado no aparelho, e o reenvio de uma foto que o servidor já gravou volta 200 com a foto existente, sem linha nem arquivo novos (`SELECT count(*) FROM fotos WHERE "avaliacaoId" = '<id>';` dá uma por foto anexada). Exceção da transição: uma foto guardada no aparelho antes desta versão, depois de um envio online que o servidor gravou com o id dele, ainda pode aparecer duas vezes (o id da cópia guardada é outro).
 - **Fila zerada:** a tela de Sincronização não mostra pendências (fora do passo 6, abra o app para conferir).
 
 ## No celular

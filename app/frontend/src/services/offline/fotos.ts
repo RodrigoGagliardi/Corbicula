@@ -45,11 +45,15 @@ export async function anexarFoto(arquivo: File, vinculo: VinculoFoto): Promise<R
   const usuarioId = useAuth.getState().usuario?.id;
   const db = await bancoDoUsuario(usuarioId);
 
+  // Id gerado uma vez, antes da primeira tentativa: se o envio online expirar
+  // depois de o servidor gravar, a cópia guardada sobe com o mesmo id e o
+  // servidor devolve a foto que já tem, em vez de criar outra.
+  const id = novoId();
   const fila = db ? await lerFila(db).catch(() => []) : [];
   const registroNaFila = fila.some((op) => op.entidadeId === entidadeId && op.operacao === "create");
   if (!semRede() && !registroNaFila) {
     try {
-      await fotosApi.enviar(comprimida, vinculo);
+      await fotosApi.enviar(comprimida, vinculo, id);
       return { pendente: false };
     } catch (erro) {
       const transitorio =
@@ -60,7 +64,7 @@ export async function anexarFoto(arquivo: File, vinculo: VinculoFoto): Promise<R
 
   if (!db || !usuarioId) throw new ErroApi(0, "Sem conexão com o servidor.");
   await guardarFoto(db, {
-    id: novoId(),
+    id,
     vinculo,
     entidadeId,
     bytes: await lerBytes(comprimida),

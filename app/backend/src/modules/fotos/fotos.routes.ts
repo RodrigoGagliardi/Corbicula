@@ -63,13 +63,16 @@ export const fotosRoutes: FastifyPluginAsync = async (app) => {
         "Campos: `arquivo` (JPEG/PNG/WebP, máx. 5 MB — comprima no cliente), `legenda` opcional " +
         "e pelo menos um vínculo: `coloniaId`, `avaliacaoId`, `avaliacaoParametroId` ou `producaoId`. " +
         "Os vínculos superiores são derivados automaticamente (ex.: avaliacaoId → coloniaId). " +
+        "`id` opcional (UUID gerado no aparelho) torna o envio idempotente: 201 cria a foto com esse id; " +
+        "reenviar o mesmo id com o mesmo vínculo devolve a foto existente com 200 (sem arquivo novo; " +
+        "a legenda do reenvio é ignorada); o mesmo id com outro vínculo, ou id de foto de outra conta, dá 409. " +
         "Foto é sempre opcional: nenhuma outra operação depende deste endpoint.",
     },
   }, async (request, reply) => {
     const { campos, arquivo } = await lerMultipart(request);
     const vinculos = vinculoFotoSchema.parse(campos);
-    const foto = await fotosService.criar(request.userId, vinculos, arquivo);
-    return reply.status(201).send(foto);
+    const { foto, criada } = await fotosService.criar(request.userId, vinculos, arquivo);
+    return reply.status(criada ? 201 : 200).send(foto);
   });
 
   // ── Legenda ─────────────────────────────────────────────────────────────────
