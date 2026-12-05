@@ -1,6 +1,6 @@
 import { ZodError } from "zod";
 import { prisma } from "../../config/database";
-import { erroRequisicao } from "../../shared/errors";
+import { ehUuidInvalido, erroRequisicao } from "../../shared/errors";
 import { parsearJson } from "../../shared/json";
 import { avaliacoesService } from "../avaliacoes/avaliacoes.service";
 import { atualizarAvaliacaoSchema, criarAvaliacaoSchema } from "../avaliacoes/avaliacoes.types";
@@ -24,6 +24,10 @@ import type { OperacaoSync, ResultadoSync, StatusSync } from "./sync.types";
 //  - Conflito: update com baseUpdatedAt anterior ao updatedAt do servidor
 //    não é aplicado; a versão do servidor volta para o cliente decidir.
 //  - Uma operação com erro não interrompe o lote.
+//  - Erro inesperado (bug, banco fora, timeout) volta como "erro" com
+//    `retentavel: true`: o cliente mantém a operação na fila e tenta de novo
+//    depois; as seguintes da mesma entidade no lote ficam sem resultado.
+//    Recusas de validação/regra voltam sem `retentavel`.
 
 interface Entidade {
   updatedAt: Date;
@@ -124,15 +128,19 @@ async function aplicar(op: OperacaoSync, userId: string): Promise<Omit<Resultado
   return aplicado;
 }
 
-// Erros de validação/domínio viram mensagem para o cliente; null = erro inesperado.
+// Recusas (validação/regra) viram mensagem para o cliente; null = erro
+// inesperado, que o cliente tenta de novo. Mesma divisão do error handler da
+// API REST (app.ts): Zod, códigos de domínio, id malformado e erros 4xx.
 function mensagemDeErro(err: unknown): string | null {
   if (err instanceof ZodError) {
     return err.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
   }
+  if (ehUuidInvalido(err)) return "Registro não encontrado";
+  if (!(err instanceof Error)) return null;
   const code = (err as NodeJS.ErrnoException).code;
-  if (err instanceof Error && (code === "NOT_FOUND" || code === "CONFLICT" || code === "BAD_REQUEST")) {
-    return err.message;
-  }
+  if (code === "NOT_FOUND" || code === "CONFLICT" || code === "BAD_REQUEST") return err.message;
+  const statusCode = (err as { statusCode?: unknown }).statusCode;
+  if (typeof statusCode === "number" && statusCode >= 400 && statusCode < 500) return err.message;
   return null;
 }
 
@@ -167,8 +175,14 @@ async function registrar(op: OperacaoSync, userId: string, status: StatusSync, e
 export const syncService = {
   async processarLote(userId: string, operacoes: OperacaoSync[], log: (err: unknown) => void) {
     const resultados: ResultadoSync[] = [];
+    // Entidades com erro retentável neste lote: as operações seguintes delas não
+    // são aplicadas nem registradas (sem resultado, o cliente as mantém na fila).
+    // Aplicá-las fora de ordem poderia, ex., "excluir" uma colônia cujo create
+    // falhou e que o reenvio do create recriaria depois.
+    const retidas = new Set<string>();
 
     for (const op of operacoes) {
+      if (retidas.has(op.entidadeId)) continue;
       const anterior = await prisma.syncQueue.findUnique({
         where: { id: op.id },
         select: { userId: true, sincronizado: true },
@@ -188,8 +202,13 @@ export const syncService = {
         resultado = await aplicar(op, userId);
       } catch (err) {
         const erro = mensagemDeErro(err);
-        if (erro === null) log(err);
-        resultado = { status: "erro", entidadeId: op.entidadeId, erro: erro ?? "Erro interno ao aplicar a operação" };
+        if (erro === null) {
+          log(err);
+          retidas.add(op.entidadeId);
+          resultado = { status: "erro", entidadeId: op.entidadeId, erro: "Erro interno ao aplicar a operação", retentavel: true };
+        } else {
+          resultado = { status: "erro", entidadeId: op.entidadeId, erro };
+        }
       }
 
       await registrar(op, userId, resultado.status, resultado.erro);

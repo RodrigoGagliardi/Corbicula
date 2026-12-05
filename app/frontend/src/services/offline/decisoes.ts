@@ -356,7 +356,7 @@ export async function substituirPendencia(opId: string, dados: DadosEdicao): Pro
   }
 
   const servidor = op.servidor as { updatedAt?: string } | undefined;
-  const { servidor: _s, conflitos: _c, ultimoErro: _e, ordem: _o, ...resto } = op;
+  const { servidor: _s, conflitos: _c, ultimoErro: _e, ordem: _o, falhasServidor: _f, falhaServidorEm: _fe, ...resto } = op;
   const nova: Omit<OperacaoFila, "ordem"> = {
     ...resto,
     id: novoId(),

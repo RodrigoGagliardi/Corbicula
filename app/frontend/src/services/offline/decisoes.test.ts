@@ -232,6 +232,39 @@ describe("decisões", () => {
     expect((await db.get("colonias", nova.id))?.observacoes).toBe("corrigida");
   });
 
+  it("editar manualmente depois das 5 falhas do servidor: o contador recomeça", async () => {
+    const db = await entrarCarregado("substituir-falhas");
+    conexao.online = false;
+    const nova = await escritas.criarColonia({ dataEntrada: "2026-11-10T12:00:00.000Z", origem: "captura", tipoCaixa: "inpa" } as never);
+    conexao.online = true;
+    // Parada pelo 5º erro retentável.
+    const [pendente] = await banco.lerFila(db);
+    const parada = { ...pendente!, estado: "erro" as const, falhasServidor: 5, falhaServidorEm: "2026-11-10T12:00:00.000Z", ultimoErro: "O servidor falhou 5 vezes" };
+    await banco.atualizarFila(db, { remover: [], atualizar: [parada] });
+    const [p] = await decisoes.listarPendencias();
+
+    conexao.online = false;
+    await decisoes.substituirPendencia(p!.op.id, { observacoes: "corrigida" });
+    const [editada] = await banco.lerFila(db);
+    expect(editada).toMatchObject({ entidadeId: nova.id, estado: "pendente" });
+    expect(editada).not.toHaveProperty("falhasServidor");
+    expect(editada).not.toHaveProperty("falhaServidorEm");
+
+    // Mais um erro retentável: continua pendente, com a 1ª falha contada.
+    conexao.online = true;
+    apis.syncApi.enviar.mockImplementation(async (ops: OperacaoSync[]) => ({
+      servidorEm: "x",
+      processadas: ops.length,
+      aplicadas: 0,
+      duplicadas: 0,
+      conflitos: 0,
+      erros: ops.length,
+      resultados: ops.map((o) => ({ id: o.id, entidadeId: o.entidadeId, status: "erro", erro: "Erro interno ao aplicar a operação", retentavel: true })),
+    }));
+    await sincronizar("substituir-falhas");
+    expect((await banco.lerFila(db))[0]).toMatchObject({ id: editada!.id, estado: "pendente", falhasServidor: 1 });
+  });
+
   it("editar manualmente um conflito: update sobre a versão do servidor", async () => {
     const db = await entrarCarregado("substituir-update");
     await pararComo("substituir-update", () => escritas.atualizarColonia(C1, { observacoes: "do aparelho" }), "conflito", conflitoObs);

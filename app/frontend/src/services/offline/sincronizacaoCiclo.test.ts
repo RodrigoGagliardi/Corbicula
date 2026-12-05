@@ -164,6 +164,78 @@ describe("sincronizar", () => {
     expect(agendadas().map(([, ms]) => ms)).toEqual([ESPERAS_MS[0], ESPERAS_MS[1]]);
   });
 
+  it("erro retentável: as outras saem, ela fica pendente sem reenvio no ciclo, espera crescente; servidor volta e ela sai", async () => {
+    const db = await entrarCarregado("retentavel");
+    const [, avaliacaoId] = await tresEscritasOffline();
+    apis.syncApi.enviar.mockImplementation(async (operacoes: OperacaoSync[]) => ({
+      servidorEm: "2026-11-09T12:00:00.000Z",
+      processadas: operacoes.length,
+      aplicadas: operacoes.length - 1,
+      duplicadas: 0,
+      conflitos: 0,
+      erros: 1,
+      resultados: operacoes.map((o) =>
+        o.entidadeId === avaliacaoId
+          ? { id: o.id, entidadeId: o.entidadeId, status: "erro", erro: "Erro interno ao aplicar a operação", retentavel: true }
+          : { id: o.id, entidadeId: o.entidadeId, status: "aplicado" }
+      ),
+    }));
+
+    const r = await sincronizar("retentavel");
+    // Um lote só: a retentável não é reenviada no mesmo ciclo.
+    expect(apis.syncApi.enviar).toHaveBeenCalledTimes(1);
+    expect(r).toMatchObject({ enviadas: 2, paradas: 0, naFila: 1, falhaEnvio: { motivo: "servidor" } });
+    expect(falhaTransitoria(r)).toBe(true);
+    expect(r.pull).toBeNull();
+    const [pendente] = await banco.lerFila(db);
+    expect(pendente).toMatchObject({ entidadeId: avaliacaoId, estado: "pendente", falhasServidor: 1 });
+    expect(pendente).not.toHaveProperty("ultimoErro");
+    // Nenhuma decisão na tela de Sincronização: a operação só aguarda envio.
+    expect(useSincronizacao.getState()).toMatchObject({ naFila: 1, decisoes: 0, operacoesPresas: 0, servidorInacessivel: true });
+    expect(agendadas().map(([, ms]) => ms)).toEqual([ESPERAS_MS[0]]);
+
+    servidor();
+    const r2 = await sincronizar("retentavel");
+    expect(sincronizacaoOk(r2)).toBe(true);
+    expect(r2).toMatchObject({ enviadas: 1, naFila: 0 });
+    expect((apis.syncApi.enviar.mock.calls[1]![0] as OperacaoSync[]).map((o) => o.id)).toEqual([pendente!.id]);
+    expect(await banco.contarFila(db)).toBe(0);
+    expect(useSincronizacao.getState()).toMatchObject({ naFila: 0, decisoes: 0, servidorInacessivel: false });
+    // Sem falha, nenhuma nova tentativa além da primeira.
+    expect(agendadas()).toHaveLength(1);
+  });
+
+  it("5º erro retentável espaçado na mesma operação: vira decisão e o ciclo segue normal", async () => {
+    const db = await entrarCarregado("retentavel-5");
+    conexao.online = false;
+    await escritas.criarAvaliacao("c1", AVALIACAO);
+    conexao.online = true;
+    servidor(() => "erro", { erro: "Erro interno ao aplicar a operação", retentavel: true });
+    let relogio = Date.parse("2026-12-04T10:00:00.000Z");
+    const agora = vi.spyOn(Date, "now").mockImplementation(() => relogio);
+
+    try {
+      for (let i = 1; i < 5; i++) {
+        const r = await sincronizar("retentavel-5");
+        expect(r).toMatchObject({ paradas: 0, naFila: 1, falhaEnvio: { motivo: "servidor" } });
+        expect((await banco.lerFila(db))[0]).toMatchObject({ estado: "pendente", falhasServidor: i });
+        // Outro ciclo logo em seguida (ex.: nova escrita) não conta de novo.
+        relogio += 1_000;
+        await sincronizar("retentavel-5");
+        expect((await banco.lerFila(db))[0]).toMatchObject({ estado: "pendente", falhasServidor: i });
+        relogio += esperaDaTentativa(i);
+      }
+      const quinta = await sincronizar("retentavel-5");
+      expect(apis.syncApi.enviar).toHaveBeenCalledTimes(9);
+      expect(quinta).toMatchObject({ paradas: 1, naFila: 1, falhaEnvio: null });
+      expect(falhaTransitoria(quinta)).toBe(false);
+      expect((await banco.lerFila(db))[0]).toMatchObject({ estado: "erro", falhasServidor: 5, ultimoErro: expect.stringContaining("falhou 5 vezes") });
+      expect(useSincronizacao.getState()).toMatchObject({ decisoes: 1, servidorInacessivel: false });
+    } finally {
+      agora.mockRestore();
+    }
+  });
+
   it("token expirado (401): fila intacta e nenhuma nova tentativa (o novo login sincroniza)", async () => {
     const db = await entrarCarregado("expirado");
     await tresEscritasOffline();
