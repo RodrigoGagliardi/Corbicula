@@ -366,9 +366,12 @@ async function enviarFila(db: BancoOffline, usuarioId: string): Promise<Resultad
 
 // Fotos guardadas cujo registro já existe no servidor (nenhum create dele na
 // fila), da mais antiga para a mais nova. Roda depois do envio da fila: as fotos
-// apontam para os ids gerados no cliente.
+// apontam para os ids gerados no cliente. Cada foto sobe com o próprio id
+// (FotoPendente.id): se o servidor já a gravou (resposta perdida), volta 200
+// com a foto existente e ela sai do aparelho sem duplicar.
 //  - 404: o registro sumiu do servidor; a foto é descartada.
-//  - Outro 4xx (exceto 401, 408, 429): arquivo recusado; a foto para com a mensagem.
+//  - Outro 4xx (exceto 401, 408, 429): arquivo recusado; a foto para com a mensagem
+//    (inclusive 409: o id já é de outra foto).
 //  - Rede, timeout, 5xx, 401, 408, 429: para o envio; a foto fica para a próxima.
 //  - Erro que não vem da API (ex.: bytes ilegíveis): a foto para, para não segurar as outras.
 async function enviarFotos(
@@ -385,7 +388,7 @@ async function enviarFotos(
   for (const foto of prontas) {
     if (!sessaoDoUsuario(usuarioId)) return { enviadas, alteradas, falha: SESSAO_TROCADA as FalhaPull };
     try {
-      await fotosApi.enviar(new Blob([foto.bytes], { type: foto.tipo }), foto.vinculo);
+      await fotosApi.enviar(new Blob([foto.bytes], { type: foto.tipo }), foto.vinculo, foto.id);
       await removerFoto(db, foto.id);
       enviadas += 1;
       avancar(1);

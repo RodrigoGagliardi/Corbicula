@@ -88,10 +88,37 @@ describe("anexarFoto", () => {
   it("online, registro no servidor: sobe na hora, comprimida, e nada fica guardado", async () => {
     const db = await entrarCarregado("online");
     expect(await anexarFoto(arquivo(), { coloniaId: "c1" })).toEqual({ pendente: false });
-    const [blob, vinculo] = apis.fotosApi.enviar.mock.calls[0]!;
+    const [blob, vinculo, id] = apis.fotosApi.enviar.mock.calls[0]!;
     expect((blob as Blob).size).toBe(3);
     expect(vinculo).toEqual({ coloniaId: "c1" });
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
     expect(await banco.lerFotos(db)).toEqual([]);
+  });
+
+  it("envio online que expira: a cópia guardada tem o mesmo id do envio", async () => {
+    const db = await entrarCarregado("expirou");
+    // Um ciclo pendurado no pull segura a sincronização disparada por anexarFoto.
+    apis.syncApi.alteracoes.mockImplementation(() => new Promise(() => {}));
+    void sincronizar("expirou");
+    await vi.waitFor(() => expect(apis.syncApi.alteracoes).toHaveBeenCalled());
+    apis.fotosApi.enviar.mockRejectedValueOnce(new ErroApi(0, "Sem conexão com o servidor."));
+
+    expect(await anexarFoto(arquivo(), { coloniaId: "c1" })).toEqual({ pendente: true });
+    const idEnviado = apis.fotosApi.enviar.mock.calls[0]![2];
+    expect(idEnviado).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await banco.lerFotos(db)).toEqual([expect.objectContaining({ id: idEnviado, vinculo: { coloniaId: "c1" } })]);
+  });
+
+  it("envio online que expira e sobe depois pela fila: o reenvio leva o mesmo id e a foto sai do aparelho", async () => {
+    const db = await entrarCarregado("expirou-reenvio");
+    apis.fotosApi.enviar.mockRejectedValueOnce(new ErroApi(503, "Erro 503"));
+    expect(await anexarFoto(arquivo(), { coloniaId: "c1" })).toEqual({ pendente: true });
+
+    // A sincronização disparada por anexarFoto reenvia; o servidor responde com a foto que já tem.
+    await vi.waitFor(() => expect(apis.fotosApi.enviar).toHaveBeenCalledTimes(2));
+    const [primeiro, reenvio] = apis.fotosApi.enviar.mock.calls;
+    expect(reenvio![2]).toBe(primeiro![2]);
+    await vi.waitFor(async () => expect(await banco.lerFotos(db)).toEqual([]));
   });
 
   it("offline: guarda os bytes comprimidos e o vínculo; nada é enviado", async () => {
@@ -168,10 +195,13 @@ describe("envio das fotos na sincronização", () => {
     const a = await escritas.criarAvaliacao("c1", AVALIACAO);
     await anexarFoto(arquivo(), { avaliacaoId: a.id });
     conexao.online = true;
+    const [guardada] = await banco.lerFotos(db);
 
     const r = await sincronizar("reconexao");
     expect(chamadas).toEqual(["sync", "foto", "pull"]);
     expect(apis.fotosApi.enviar.mock.calls[0]![1]).toEqual({ avaliacaoId: a.id });
+    // O id da foto guardada vai junto: um reenvio depois de resposta perdida não duplica.
+    expect(apis.fotosApi.enviar.mock.calls[0]![2]).toBe(guardada!.id);
     expect(r).toMatchObject({ enviadas: 1, fotosEnviadas: 1, falhaFotos: null });
     expect(await banco.lerFotos(db)).toEqual([]);
     expect(useSincronizacao.getState().fotosPendentes).toBe(0);

@@ -13,7 +13,10 @@ export const EXTENSOES_POR_MIME: Record<string, string> = {
 
 // Campos de texto do multipart. Todas as FKs são opcionais individualmente;
 // a regra "pelo menos uma" é validada no service.
+// `id` opcional, gerado no aparelho: o reenvio do mesmo id (resposta perdida,
+// envio que expirou e foi para a fila) devolve a foto já gravada, sem duplicar.
 export const vinculoFotoSchema = z.object({
+  id: z.uuid().optional(),
   coloniaId: z.uuid().optional(),
   avaliacaoId: z.uuid().optional(),
   avaliacaoParametroId: z.uuid().optional(),

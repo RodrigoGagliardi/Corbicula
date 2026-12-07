@@ -31,8 +31,14 @@ export const fotosRepository = {
   buscarPorId: (id: string, userId: string) =>
     prisma.foto.findFirst({ where: { id, ...doUsuario(userId) } }),
 
-  criar: (url: string, tamanhoKb: number, legenda: string | null, vinculos: VinculosFoto) =>
-    prisma.foto.create({ data: { url, tamanhoKb, legenda, ...vinculos } }),
+  // Sem `id`, o banco gera um.
+  criar: (id: string | undefined, url: string, tamanhoKb: number, legenda: string | null, vinculos: VinculosFoto) =>
+    prisma.foto.create({ data: { ...(id !== undefined && { id }), url, tamanhoKb, legenda, ...vinculos } }),
+
+  // De qualquer usuário (o id da foto é único no banco inteiro), com o dono:
+  // uma consulta só, para a foto não sumir entre "existe" e "é do usuário".
+  buscarComDono: (id: string) =>
+    prisma.foto.findUnique({ where: { id }, include: { colonia: { select: { userId: true } } } }),
 
   atualizarLegenda: (id: string, legenda: string | null) =>
     prisma.foto.update({ where: { id }, data: { legenda } }),

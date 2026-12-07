@@ -68,7 +68,7 @@ describe("timeout das requisições", () => {
   it("POST /sync, upload de foto e pull usam o prazo longo", async () => {
     for (const pedir of <(() => Promise<unknown>)[]>[
       () => syncApi.enviar([]),
-      () => fotosApi.enviar(new Blob(["x"]), { avaliacaoId: "a1" }),
+      () => fotosApi.enviar(new Blob(["x"]), { avaliacaoId: "a1" }, "f1"),
       () => syncApi.alteracoes(),
     ]) {
       vi.stubGlobal("fetch", fetchPendurado());
@@ -76,5 +76,16 @@ describe("timeout das requisições", () => {
       expect(await estadoApos(pedido, TIMEOUT_PADRAO_MS)).toBe("pendente");
       expect(((await estadoApos(pedido, TIMEOUT_LONGO_MS - TIMEOUT_PADRAO_MS)) as ErroApi).status).toBe(0);
     }
+  });
+});
+
+describe("upload de foto", () => {
+  it("manda o id gerado no aparelho no multipart, antes do arquivo", async () => {
+    const fetchFoto = vi.fn(async () => new Response(JSON.stringify({ id: "f1" }), { status: 201 }));
+    vi.stubGlobal("fetch", fetchFoto);
+    await fotosApi.enviar(new Blob(["x"], { type: "image/jpeg" }), { coloniaId: "c1" }, "f1");
+    const form = (fetchFoto.mock.calls[0] as unknown as [string, RequestInit])[1].body as FormData;
+    expect([...form.keys()]).toEqual(["id", "coloniaId", "arquivo"]);
+    expect(form.get("id")).toBe("f1");
   });
 });

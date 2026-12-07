@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Prisma } from "@prisma/client";
+import { Prisma, type Foto } from "@prisma/client";
 import { prisma } from "../../config/database";
 import { env } from "../../shared/env";
-import { erroNaoEncontrado, erroRequisicao } from "../../shared/errors";
+import { erroConflito, erroNaoEncontrado, erroRequisicao } from "../../shared/errors";
 import { fotosRepository, type VinculosFoto } from "./fotos.repository";
 import {
   EXTENSOES_POR_MIME,
@@ -16,7 +16,8 @@ import {
 
 // ─── Armazenamento em disco ───────────────────────────────────────────────────
 // Arquivos em <UPLOADS_DIR>/fotos/<uuid>.<ext>, servidos estaticamente em
-// /uploads/fotos/<uuid>.<ext>. O nome é um UUID aleatório (não adivinhável).
+// /uploads/fotos/<uuid>.<ext>. O nome é um UUID aleatório (não adivinhável),
+// gerado aqui: nunca o id da foto enviado pelo aparelho.
 // Para migrar para S3/Cloudinary, basta trocar estas três funções.
 
 const URL_PREFIXO = "/uploads/";
@@ -127,6 +128,27 @@ async function resolverVinculos(userId: string, input: VinculoFotoInput): Promis
   };
 }
 
+// ─── Reenvio do mesmo id (idempotência) ───────────────────────────────────────
+// O app manda o id gerado no aparelho. Foto já gravada com esse id, do mesmo
+// usuário e com o mesmo vínculo resolvido (FKs derivadas incluídas), é o mesmo
+// envio repetido (a resposta do primeiro se perdeu): volta como está, sem linha
+// nem arquivo novos e sem mexer na legenda. Outro vínculo, ou id de foto de
+// outra conta → 409, sem revelar nada da foto existente.
+
+const mesmoVinculo = (foto: Record<keyof VinculosFoto, string | null>, vinculos: VinculosFoto) =>
+  foto.coloniaId === vinculos.coloniaId &&
+  foto.avaliacaoId === vinculos.avaliacaoId &&
+  foto.avaliacaoParametroId === vinculos.avaliacaoParametroId &&
+  foto.producaoId === vinculos.producaoId;
+
+async function fotoJaEnviada(id: string, userId: string, vinculos: VinculosFoto): Promise<Foto | null> {
+  const existente = await fotosRepository.buscarComDono(id);
+  if (!existente) return null;
+  const { colonia, ...foto } = existente;
+  if (colonia?.userId === userId && mesmoVinculo(foto, vinculos)) return foto;
+  throw erroConflito("Já existe um registro com este id.");
+}
+
 // ─── Service ──────────────────────────────────────────────────────────────────
 
 export const fotosService = {
@@ -140,19 +162,33 @@ export const fotosService = {
     return foto;
   },
 
-  async criar(userId: string, input: VinculoFotoInput, arquivo: ArquivoFoto) {
+  // `criada: false` = reenvio do mesmo id (a rota responde 200, não 201).
+  // A checagem do id vem depois das validações: um reenvio cuja entidade foi
+  // apagada continua 404 (o app descarta a foto).
+  async criar(userId: string, input: VinculoFotoInput, arquivo: ArquivoFoto): Promise<{ foto: Foto; criada: boolean }> {
     if (!EXTENSOES_POR_MIME[arquivo.mimetype]) {
       throw erroRequisicao("Formato não suportado. Envie JPEG, PNG ou WebP.");
     }
 
     const vinculos = await resolverVinculos(userId, input);
+    if (input.id) {
+      const existente = await fotoJaEnviada(input.id, userId, vinculos);
+      if (existente) return { foto: existente, criada: false };
+    }
+
     const url = await salvarArquivo(arquivo);
     const tamanhoKb = Math.ceil(arquivo.buffer.length / 1024);
 
     try {
-      return await fotosRepository.criar(url, tamanhoKb, input.legenda ?? null, vinculos);
+      return { foto: await fotosRepository.criar(input.id, url, tamanhoKb, input.legenda ?? null, vinculos), criada: true };
     } catch (err) {
+      // Só o arquivo deste envio: o da foto existente nunca é tocado.
       await apagarArquivos([url]);
+      // Dois envios simultâneos do mesmo id: o outro gravou primeiro.
+      if (input.id && err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+        const existente = await fotoJaEnviada(input.id, userId, vinculos);
+        if (existente) return { foto: existente, criada: false };
+      }
       throw err;
     }
   },

@@ -113,8 +113,11 @@ export const fotosApi = {
     const qs = new URLSearchParams(filtro as Record<string, string>).toString();
     return api.get<Foto[]>(`/fotos?${qs}`);
   },
-  enviar: (arquivo: Blob, vinculo: Record<string, string>, legenda?: string) => {
+  // `id` gerado no aparelho, o mesmo em todas as tentativas: o reenvio de uma foto
+  // que o servidor já gravou volta 200 com ela, sem duplicar (201 = foto nova).
+  enviar: (arquivo: Blob, vinculo: Record<string, string>, id: string, legenda?: string) => {
     const form = new FormData();
+    form.append("id", id);
     for (const [k, v] of Object.entries(vinculo)) form.append(k, v);
     if (legenda) form.append("legenda", legenda);
     form.append("arquivo", arquivo, "foto.jpg");
