@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useColonia } from "../../hooks/useDados";
@@ -88,6 +88,25 @@ describe("FormColonia: editar manualmente uma pendência", () => {
     fireEvent.click(screen.getByRole("button", { name: "Salvar alterações" }));
     await waitFor(() => expect(substituirPendencia).toHaveBeenCalledWith("op9", expect.objectContaining({ origem: expect.any(String) })));
     expect(atualizar).not.toHaveBeenCalled();
+  });
+
+  it("conflito: acima do formulário, o campo em conflito com o valor do aparelho e o do servidor", async () => {
+    const op = {
+      id: "op9",
+      operacao: "update",
+      estado: "conflito",
+      conflitos: [{ campo: "observacoes", local: "Caixa trocada", servidor: "Enxame fraco" }],
+    } as never;
+    vi.mocked(pendenciaDoRegistro).mockImplementation(async (id) => (id === "c1" ? op : null));
+    renderizar("/app/colonias/c1/editar?pendencia=op9");
+
+    const linha = (await screen.findByRole("rowheader", { name: "Observações" })).closest("tr")!;
+    expect(within(linha).getByText("Caixa trocada")).toBeInTheDocument();
+    expect(within(linha).getByText("Enxame fraco")).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Neste aparelho" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "No servidor" })).toBeInTheDocument();
+    // A tabela vem antes do formulário.
+    expect(linha.compareDocumentPosition(document.querySelector("form")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("create recusado: regras da criação, com a data e o motivo da operação; trocar morta → inativa mantém a data e tira o motivo", async () => {

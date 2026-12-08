@@ -159,7 +159,7 @@ function Formulario({ producao }: { producao?: Producao | undefined }) {
         subtitulo={producao ? `Colônia ${producao.colonia.codigo}` : "Registro rápido: colônia, produto e quantidade."}
       />
       {producao && !pendencia && <AvisoPendencia entidadeId={producao.id} />}
-      {pendencia && <NotaResolvendoPendencia />}
+      {producao && pendencia && <NotaResolvendoPendencia entidadeId={producao.id} pendencia={pendencia} />}
 
       <form onSubmit={enviar} className="space-y-4" noValidate>
         <Cartao className="space-y-4">

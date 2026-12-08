@@ -2,11 +2,13 @@ import { useQuery } from "@tanstack/react-query";
 import { TriangleAlert } from "lucide-react";
 import { Link } from "react-router";
 import { pendenciaDoRegistro } from "../../services/offline/decisoes";
+import type { OperacaoFila } from "../../services/offline/tipos";
+import { TabelaConflitos, useNomesPendencia } from "./ConflitosPendencia";
 
 // Aviso no detalhe de um registro cuja mudança parou na fila (conflito ou
 // recusa do servidor), com link para decidir na tela de Sincronização.
 export function AvisoPendencia({ entidadeId }: { entidadeId: string }) {
-  // Começa com "sincronizacao": as invalidações depois de sincronizar e de decidir relêem.
+  // Começa com "sincronizacao": as invalidações depois de sincronizar e de decidir releem.
   const { data: op } = useQuery({
     queryKey: ["sincronizacao", "pendencia", entidadeId],
     queryFn: () => pendenciaDoRegistro(entidadeId),
@@ -29,12 +31,37 @@ export function AvisoPendencia({ entidadeId }: { entidadeId: string }) {
   );
 }
 
-// Nota no formulário aberto por "Editar manualmente".
-export function NotaResolvendoPendencia() {
+// Nota no formulário aberto por "Editar manualmente" (`?pendencia=`): num
+// conflito, mostra os campos em conflito com a versão do aparelho e a do
+// servidor (só consulta); numa recusa, o motivo do servidor.
+export function NotaResolvendoPendencia({ entidadeId, pendencia }: { entidadeId: string; pendencia: string }) {
+  // Mesma chave do AvisoPendencia: as invalidações de "sincronizacao" releem.
+  const { data } = useQuery({
+    queryKey: ["sincronizacao", "pendencia", entidadeId],
+    queryFn: () => pendenciaDoRegistro(entidadeId),
+  });
+  // Só a operação aberta: a primeira parada do registro pode ser outra, ou a
+  // aberta já pode ter sido resolvida (outra aba, sincronização).
+  const op = data && data.id === pendencia ? data : undefined;
+  const conflitos = op?.estado === "conflito" && op.conflitos?.length ? op.conflitos : undefined;
   return (
-    <p className="mb-4 rounded-xl border border-border bg-muted px-4 py-3 text-sm text-foreground" role="status">
-      Você está resolvendo uma pendência: ao salvar, estes dados substituem a mudança que ficou parada e são enviados ao
-      servidor. Para desistir, volte sem salvar.
-    </p>
+    <div className="mb-4 space-y-3 rounded-xl border border-border bg-muted px-4 py-3 text-sm text-foreground">
+      <p role="status">
+        Você está resolvendo uma pendência: ao salvar, estes dados substituem a mudança que ficou parada e são enviados ao
+        servidor. Para desistir, volte sem salvar.
+      </p>
+      {conflitos && (
+        <>
+          <p>O formulário abaixo começa com a versão deste aparelho; a tabela mostra o que está no servidor.</p>
+          <ConflitosDaNota conflitos={conflitos} />
+        </>
+      )}
+      {op?.estado === "erro" && <p role="status">O servidor recusou esta mudança: {op.ultimoErro ?? "motivo não informado"}</p>}
+    </div>
   );
+}
+
+// Os nomes (parâmetros, colônias, espécies) só são lidos quando há tabela.
+function ConflitosDaNota({ conflitos }: { conflitos: NonNullable<OperacaoFila["conflitos"]> }) {
+  return <TabelaConflitos conflitos={conflitos} ctx={useNomesPendencia()} />;
 }
