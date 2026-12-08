@@ -13,6 +13,12 @@ export const FREQUENCIA_INSPECAO = z
   .min(1, "Frequência mínima: 1 dia")
   .max(365, "Frequência máxima: 365 dias");
 
+// Detalhes do status (data percebida, motivo e texto do motivo): no PATCH, da
+// mudança ou da correção; no create, só para colônia criada inativa/morta.
+const statusDesdeSchema = z.string().datetime({ message: "Data inválida (use formato ISO 8601)" });
+const motivoStatusSchema = z.enum(CODIGOS_MOTIVO_STATUS, { message: "Motivo de status desconhecido" }).nullable();
+const motivoStatusDetalheSchema = z.string().max(500).nullable();
+
 export const dimensoesCaixaSchema = z.object({
   altura: z.number().positive().optional(),
   largura: z.number().positive().optional(),
@@ -40,6 +46,11 @@ export const criarColoniaSchema = z.object({
   coloniaDoadoraCampeirasId: z.uuid("ID de colônia doadora inválido").nullable().optional(),
   status: z.enum(STATUS_COLONIA).default("ativa"),
   frequenciaInspecaoDias: FREQUENCIA_INSPECAO.nullable().optional(),
+  // Só com status inativa/morta (opcionais): com data ou motivo, a criação já
+  // grava a primeira entrada do histórico. Regras no service.
+  statusDesde: statusDesdeSchema.optional(),
+  motivoStatus: motivoStatusSchema.optional(),
+  motivoStatusDetalhe: motivoStatusDetalheSchema.optional(),
 });
 
 // No PATCH todos os campos são opcionais. Campos nullable permitem ser zerados
@@ -64,12 +75,9 @@ export const atualizarColoniaSchema = z.object({
   // para a nova entrada do histórico (statusDesde padrão = agora); sem mudança
   // de status, corrigem a última entrada. Compatibilidade motivo × status é
   // conferida no service (depende do status atual quando `status` não vem).
-  statusDesde: z.string().datetime({ message: "Data inválida (use formato ISO 8601)" }).optional(),
-  motivoStatus: z
-    .enum(CODIGOS_MOTIVO_STATUS, { message: "Motivo de status desconhecido" })
-    .nullable()
-    .optional(),
-  motivoStatusDetalhe: z.string().max(500).nullable().optional(),
+  statusDesde: statusDesdeSchema.optional(),
+  motivoStatus: motivoStatusSchema.optional(),
+  motivoStatusDetalhe: motivoStatusDetalheSchema.optional(),
 });
 
 export const filtrosColoniaSchema = z.object({

@@ -3,7 +3,7 @@ import { prisma } from "../../config/database";
 import { erroRequisicao } from "../../shared/errors";
 import { MOTIVOS_STATUS, motivoCompativel } from "../../shared/vocabularios";
 import { apagarArquivos, listarArquivosDe } from "../fotos/fotos.service";
-import { coloniasRepository, parsearDimensoes, type AlteracaoStatus } from "./colonias.repository";
+import { coloniasRepository, parsearDimensoes, type AlteracaoStatus, type StatusInicial } from "./colonias.repository";
 import type { CriarColoniaInput, AtualizarColoniaInput, FiltrosColonia, STATUS_COLONIA } from "./colonias.types";
 
 // ─── Erros tipados ────────────────────────────────────────────────────────────
@@ -169,9 +169,13 @@ function conferirVinculos(id: string | null, final: { origem: string; maeId: str
 // - Sem mudança de status, statusDesde/motivo/detalhe enviados corrigem a
 //   colônia e a última entrada do histórico (um status marcado por engano ou
 //   um motivo esquecido não geram entrada nova). Sem entrada (colônia criada
-//   já inativa/morta, ou que mudou antes de 06/11/2026), a correção cria a
-//   primeira, com statusAnterior nulo (desconhecido), para a colônia e o
-//   histórico não divergirem.
+//   já inativa/morta sem data nem motivo, ou que mudou antes de 06/11/2026), a
+//   correção cria a primeira, com statusAnterior nulo (desconhecido), para a
+//   colônia e o histórico não divergirem.
+// - Criação já inativa/morta com data ou motivo: a primeira entrada
+//   (statusAnterior nulo) é gravada junto com a colônia. Sem data nem motivo,
+//   nada (statusDesde nulo = não informado). Colônia criada ativa não aceita
+//   esses campos.
 // - O motivo precisa servir para o status final (`outro` vale para qualquer um).
 // - statusDesde não pode estar no futuro (tolerância de relógio) nem antes do
 //   dia de entrada da colônia.
@@ -200,6 +204,20 @@ function conferirStatusDesde(statusDesde: string, dataEntrada: Date | string) {
   }
 }
 
+function conferirMotivo(motivo: AtualizarColoniaInput["motivoStatus"], status: (typeof STATUS_COLONIA)[number]) {
+  if (motivo && !motivoCompativel(motivo, status)) {
+    throw erroRequisicao(
+      `O motivo "${motivo}" (${MOTIVOS_STATUS[motivo].rotulo}) não se aplica ao status "${status}".`
+    );
+  }
+}
+
+// Data percebida quando não vem statusDesde: o padrão recebido (no /sync, o
+// instante da operação), a não ser que esteja no futuro; senão, agora.
+function dataPadrao(statusDesdePadrao?: Date): Date {
+  return statusDesdePadrao && statusDesdePadrao.getTime() <= Date.now() ? statusDesdePadrao : new Date();
+}
+
 function resolverStatus(
   existente: StatusAtual,
   data: AtualizarColoniaInput,
@@ -207,17 +225,11 @@ function resolverStatus(
 ): AlteracaoStatus | undefined {
   const atual = existente.status;
   const statusFinal = (data.status ?? atual) as (typeof STATUS_COLONIA)[number];
-  if (data.motivoStatus && !motivoCompativel(data.motivoStatus, statusFinal)) {
-    throw erroRequisicao(
-      `O motivo "${data.motivoStatus}" (${MOTIVOS_STATUS[data.motivoStatus].rotulo}) não se aplica ao status "${statusFinal}".`
-    );
-  }
+  conferirMotivo(data.motivoStatus, statusFinal);
   if (data.statusDesde !== undefined) conferirStatusDesde(data.statusDesde, data.dataEntrada ?? existente.dataEntrada);
 
   if (data.status !== undefined && data.status !== atual) {
-    const padrao =
-      statusDesdePadrao && statusDesdePadrao.getTime() <= Date.now() ? statusDesdePadrao : new Date();
-    const dataPercebida = data.statusDesde ? new Date(data.statusDesde) : padrao;
+    const dataPercebida = data.statusDesde ? new Date(data.statusDesde) : dataPadrao(statusDesdePadrao);
     const motivo = data.motivoStatus ?? null;
     const motivoDetalhe = data.motivoStatusDetalhe ?? null;
     return {
@@ -263,6 +275,37 @@ function resolverStatus(
   };
 }
 
+// Criação já inativa/morta: data e/ou motivo informados viram a primeira
+// entrada do histórico (statusAnterior nulo) e a cópia na colônia, com as
+// regras da mudança de status. null conta como não informado. Detalhe vai
+// como veio (como no PATCH), mas sozinho exigiria inventar a data: recusado.
+function resolverStatusInicial(data: CriarColoniaInput, statusDesdePadrao?: Date): StatusInicial | undefined {
+  const temData = data.statusDesde !== undefined;
+  const temMotivo = data.motivoStatus != null;
+  const temDetalhe = data.motivoStatusDetalhe != null;
+  if (!temData && !temMotivo && !temDetalhe) return undefined;
+
+  if (data.status === "ativa") {
+    throw erroRequisicao("Data e motivo do status só valem na criação de colônia inativa ou morta.");
+  }
+  conferirMotivo(data.motivoStatus, data.status);
+  if (temData) conferirStatusDesde(data.statusDesde!, data.dataEntrada);
+  if (!temData && !temMotivo) {
+    throw erroRequisicao("O detalhe do motivo só vale junto com a data ou o motivo do status.");
+  }
+
+  const dataPercebida = temData ? new Date(data.statusDesde!) : dataPadrao(statusDesdePadrao);
+  const motivo = data.motivoStatus ?? null;
+  const motivoDetalhe = data.motivoStatusDetalhe ?? null;
+  return {
+    colonia: { statusDesde: dataPercebida, motivoStatus: motivo, motivoStatusDetalhe: motivoDetalhe },
+    historico: {
+      tipo: "nova",
+      entrada: { statusAnterior: null, statusNovo: data.status, dataPercebida, motivo, motivoDetalhe },
+    },
+  };
+}
+
 // ─── Service ──────────────────────────────────────────────────────────────────
 
 export const coloniasService = {
@@ -277,7 +320,9 @@ export const coloniasService = {
     return mapearSaida(colonia);
   },
 
-  async criar(userId: string, data: CriarColoniaInput) {
+  // statusDesdePadrao: como no atualizar (o /sync passa o instante da operação).
+  async criar(userId: string, data: CriarColoniaInput, opcoes: { statusDesdePadrao?: Date } = {}) {
+    const statusInicial = resolverStatusInicial(data, opcoes.statusDesdePadrao);
     conferirVinculos(data.id ?? null, {
       origem: data.origem,
       maeId: data.coloniaMaeId ?? null,
@@ -304,7 +349,7 @@ export const coloniasService = {
     const codigo = await gerarCodigoColonia(userId, data.especieId);
 
     try {
-      const colonia = await coloniasRepository.criar(userId, codigo, data);
+      const colonia = await coloniasRepository.criar(userId, codigo, data, statusInicial);
       return mapearSaida(colonia);
     } catch (err) {
       // P2002 aqui indicaria race condition (dois POSTs simultâneos com mesmo prefixo)

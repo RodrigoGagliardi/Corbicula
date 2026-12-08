@@ -61,7 +61,7 @@ descrição de como foi calculado.
 | colonia_id | UUID | Identificador da colônia |
 | codigo | texto | Código `[KEW]-[NNN]` gerado automaticamente (ex.: `TETRANGU-001`) |
 | status | texto | `ativa`, `inativa`, `morta` |
-| status_desde | data-hora | Data em que o usuário percebeu a mudança para o status atual (padrão: o momento do registro; numa mudança feita offline, o momento da operação no aparelho). Nunca no futuro nem antes do dia de entrada. Vazio = não registrado (colônia nunca mudou de status nem teve o status corrigido desde 06/11/2026) |
+| status_desde | data-hora | Data em que o usuário percebeu a mudança para o status atual (padrão: o momento do registro; numa mudança feita offline, o momento da operação no aparelho). Nunca no futuro nem antes do dia de entrada. Numa colônia cadastrada já inativa/morta (desde 07/12/2026), é a data informada no cadastro ou, só com o motivo, o momento do registro. Vazio = não registrado (colônia nunca mudou de status nem teve o status corrigido desde 06/11/2026, ou foi cadastrada já inativa/morta sem data nem motivo) |
 | motivo_status | texto | Motivo da mudança para o status atual (vocabulário abaixo). Vazio = não registrado |
 | motivo_status_detalhe | texto | Texto livre (acompanha `outro`) |
 | classe_motivo_status | texto | `evento` ou `censura` (vocabulário abaixo); vazio sem motivo ou com motivo sem classe |
@@ -136,7 +136,7 @@ reconstituídas**: para elas só existe o status atual em `colonias`.
 |--------|------|-----------|
 | historico_id | UUID | Identificador da entrada |
 | colonia_id / colonia_codigo / especie_codigo | | Colônia |
-| status_anterior / status_novo | texto | `ativa`, `inativa`, `morta`. `status_anterior` vazio = desconhecido: a entrada nasceu de uma correção numa colônia que ainda não tinha histórico (criada já inativa/morta, ou que mudou de status antes de 06/11/2026); `status_novo` é o status que ela tinha na correção |
+| status_anterior / status_novo | texto | `ativa`, `inativa`, `morta`. `status_anterior` vazio = primeira entrada, sem status anterior conhecido: (a) registrada na criação de colônia já inativa/morta, com a data e/ou o motivo informados no cadastro (desde 07/12/2026); `status_novo` é o status do cadastro; ou (b) nascida de uma correção numa colônia que ainda não tinha histórico (cadastrada já inativa/morta sem data nem motivo, ou que mudou de status antes de 06/11/2026); `status_novo` é o status que ela tinha na correção |
 | data_percebida | data-hora | "Data em que percebi" a mudança (padrão: o dia do registro). É um limite superior da data real; o limite inferior vem da última inspeção com a colônia ativa |
 | motivo | texto | Vocabulário abaixo. Vazio = não registrado |
 | motivo_detalhe | texto | Texto livre |
@@ -149,6 +149,11 @@ entrada, não cria outra; o valor anterior não é guardado (`atualizado_em` ind
 que houve correção). Sem nenhuma entrada, a correção cria a primeira (com
 `status_anterior` vazio); se ela não traz data, `data_percebida` é o
 `status_desde` que a colônia já tinha ou, sem ele, o momento da correção.
+Uma colônia cadastrada já inativa/morta com data ou motivo (desde 07/12/2026)
+ganha a primeira entrada no próprio cadastro, também com `status_anterior`
+vazio; só com o motivo, `data_percebida` é o momento do registro (no cadastro
+feito offline, o da operação no aparelho). Cadastrada sem data nem motivo, não
+ganha entrada.
 
 *Limite para análise de sobrevivência:* uma entrada seguida de outra com motivo
 `correcao_registro` foi um registro errado (a colônia não chegou a mudar de

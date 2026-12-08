@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, LocateFixed } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
@@ -8,7 +8,7 @@ import { CabecalhoPagina, Cartao } from "../../components/ui/Cartao";
 import { Carregando, ErroCarregamento, MensagemErro } from "../../components/ui/Estados";
 import { chaves, useColonia, useColonias, useEspecies } from "../../hooks/useDados";
 import { AvisoPendencia, NotaResolvendoPendencia } from "../../components/features/AvisoPendencia";
-import { substituirPendencia } from "../../services/offline/decisoes";
+import { pendenciaDoRegistro, substituirPendencia } from "../../services/offline/decisoes";
 import { escritas } from "../../services/offline/escrita";
 import { usePreferencias } from "../../store/preferencias";
 import { SeletorMotivo } from "../../components/features/SeletorMotivo";
@@ -16,13 +16,17 @@ import type { ColoniaDetalhada, ColoniaInput, Origem, StatusColonia, TipoCaixa }
 import { formatarData, paraInputData, ROTULO_CAIXA, ROTULO_ORIGEM, ROTULO_STATUS_COLONIA } from "../../utils/format";
 import {
   dataMinimaStatus,
+  estadoStatusCriacao,
   estadoStatusInicial,
   MOTIVOS_STATUS,
   motivosDoStatus,
   payloadStatus,
+  payloadStatusCriacao,
   rotuloMotivoStatus,
   trocarStatus,
+  trocarStatusCriacao,
   type EstadoStatus,
+  type PayloadStatus,
 } from "../../utils/vocabularios";
 
 interface Estado {
@@ -64,7 +68,7 @@ function estadoInicial(colonia?: ColoniaDetalhada, maeSugerida?: string | null):
 const numeroOuNull = (v: string) => (v.trim() === "" ? null : Number(v.replace(",", ".")));
 const textoOuNull = (v: string) => (v.trim() === "" ? null : v.trim());
 
-// Sem os campos de status: na criação vai só `status`; na edição, os de payloadStatus.
+// Sem os campos de status: na criação, os de payloadStatusCriacao; na edição, os de payloadStatus.
 function paraPayload(e: Estado): Omit<ColoniaInput, "status"> {
   const dim = { altura: numeroOuNull(e.altura), largura: numeroOuNull(e.largura), profundidade: numeroOuNull(e.profundidade) };
   const dimensoes = Object.fromEntries(Object.entries(dim).filter(([, v]) => v !== null));
@@ -89,13 +93,30 @@ export function FormColonia() {
   const { id } = useParams();
   const editando = Boolean(id);
   const { data: colonia, isLoading, error } = useColonia(id ?? "");
+  // "Editar manualmente" um create recusado: o registro ainda não existe no
+  // servidor, então o status segue as regras da criação, com os dados da operação.
+  const [params] = useSearchParams();
+  const pendencia = editando ? params.get("pendencia") : null;
+  const { data: opPendente, isLoading: carregandoPendencia } = useQuery({
+    queryKey: ["sincronizacao", "pendencia", id],
+    queryFn: () => pendenciaDoRegistro(id!),
+    enabled: Boolean(pendencia),
+  });
 
-  if (editando && isLoading) return <Carregando />;
+  if (editando && (isLoading || (pendencia && carregandoPendencia))) return <Carregando />;
   if (editando && (error || !colonia)) return <ErroCarregamento erro={error} />;
-  return <Formulario colonia={editando ? colonia : undefined} />;
+  const criacaoPendente =
+    opPendente && opPendente.id === pendencia && opPendente.operacao === "create" ? (opPendente.dados as PayloadStatus) : undefined;
+  return <Formulario colonia={editando ? colonia : undefined} criacaoPendente={criacaoPendente} />;
 }
 
-function Formulario({ colonia }: { colonia?: ColoniaDetalhada | undefined }) {
+function Formulario({
+  colonia,
+  criacaoPendente,
+}: {
+  colonia?: ColoniaDetalhada | undefined;
+  criacaoPendente?: PayloadStatus | undefined;
+}) {
   const navegar = useNavigate();
   const queryClient = useQueryClient();
   const [params] = useSearchParams();
@@ -107,9 +128,14 @@ function Formulario({ colonia }: { colonia?: ColoniaDetalhada | undefined }) {
   // Status como estava ao abrir o formulário: um refetch em segundo plano (ex.:
   // mudança feita em outro aparelho) não pode virar a base da comparação, senão
   // o PATCH desfaria a mudança e criaria uma entrada falsa no histórico.
-  const [statusBase] = useState(() => colonia && { ...colonia });
-  // Status e, na edição, data e motivo da mudança (ou correção dos salvos).
-  const [st, setSt] = useState<EstadoStatus>(() => estadoStatusInicial(statusBase));
+  // Sem base no create recusado: o status segue as regras da criação.
+  const [statusBase] = useState(() => (colonia && !criacaoPendente ? { ...colonia } : undefined));
+  // Status e data e motivo: na edição, da mudança (ou correção dos salvos); na
+  // criação de colônia inativa/morta, os iniciais (data vazia = não informada;
+  // num create recusado, os que a operação tinha).
+  const [st, setSt] = useState<EstadoStatus>(() =>
+    statusBase ? estadoStatusInicial(statusBase) : estadoStatusCriacao(colonia?.status, criacaoPendente)
+  );
   const frequenciaGeral = usePreferencias((s) => s.diasInspecaoAtrasada);
   const [tentou, setTentou] = useState(false);
   const [gps, setGps] = useState<"idle" | "buscando" | "erro">("idle");
@@ -144,7 +170,7 @@ function Formulario({ colonia }: { colonia?: ColoniaDetalhada | undefined }) {
 
   const hoje = paraInputData(new Date());
   const mudouStatus = Boolean(statusBase) && st.status !== statusBase?.status;
-  const camposStatus = mudouStatus || st.corrigindo;
+  const camposStatus = statusBase ? mudouStatus || st.corrigindo : st.status !== "ativa";
   const minimoStatus = dataMinimaStatus(estado.dataEntrada, statusBase, mudouStatus);
   const erros = {
     statusDesde: !camposStatus || !st.desde
@@ -180,9 +206,12 @@ function Formulario({ colonia }: { colonia?: ColoniaDetalhada | undefined }) {
       // A versão editada é a do momento em que o formulário abriu (`statusBase`).
       colonia
         ? pendencia
-          ? substituirPendencia(pendencia, { ...paraPayload(estado), ...(statusBase && payloadStatus(statusBase, st)) })
+          ? substituirPendencia(pendencia, {
+              ...paraPayload(estado),
+              ...(statusBase ? payloadStatus(statusBase, st) : payloadStatusCriacao(st)),
+            })
           : escritas.atualizarColonia(statusBase ?? colonia, { ...paraPayload(estado), ...(statusBase && payloadStatus(statusBase, st)) })
-        : escritas.criarColonia({ ...paraPayload(estado), status: st.status }),
+        : escritas.criarColonia({ ...paraPayload(estado), ...payloadStatusCriacao(st) }),
     onSuccess: (salva) => {
       queryClient.invalidateQueries({ queryKey: chaves.colonias });
       if (pendencia) queryClient.invalidateQueries({ queryKey: ["sincronizacao"] });
@@ -280,7 +309,14 @@ function Formulario({ colonia }: { colonia?: ColoniaDetalhada | undefined }) {
             </Campo>
             <Campo rotulo="Status">
               {(id) => (
-                <Selecao id={id} value={st.status} onChange={(e) => setSt(trocarStatus(statusBase, e.target.value as StatusColonia))}>
+                <Selecao
+                  id={id}
+                  value={st.status}
+                  onChange={(e) => {
+                    const novo = e.target.value as StatusColonia;
+                    setSt(statusBase ? trocarStatus(statusBase, novo) : trocarStatusCriacao(st, novo));
+                  }}
+                >
                   {(Object.keys(ROTULO_STATUS_COLONIA) as StatusColonia[]).map((s) => (
                     <option key={s} value={s}>
                       {ROTULO_STATUS_COLONIA[s]}
@@ -290,7 +326,7 @@ function Formulario({ colonia }: { colonia?: ColoniaDetalhada | undefined }) {
               )}
             </Campo>
           </div>
-          {statusBase && (
+          {(statusBase || camposStatus) && (
             <CamposStatus
               colonia={statusBase}
               st={st}
@@ -451,9 +487,11 @@ function Formulario({ colonia }: { colonia?: ColoniaDetalhada | undefined }) {
   );
 }
 
-// Data e motivo da mudança de status (só na edição). Aparecem quando o status
-// muda; com o status igual ao salvo, um toque abre a correção da data/motivo.
-// Nada aqui é obrigatório: sem tocar, a data é hoje e o motivo fica vazio.
+// Data e motivo do status. Na edição, aparecem quando o status muda; com o
+// status igual ao salvo, um toque abre a correção da data/motivo. Na criação
+// (sem `colonia`), aparecem para inativa/morta, com a data vazia.
+// Nada aqui é obrigatório: sem tocar, na edição a data é hoje e o motivo fica
+// vazio; na criação, nada de data nem motivo é enviado.
 function CamposStatus({
   colonia,
   st,
@@ -462,13 +500,33 @@ function CamposStatus({
   minimo,
   erroData,
 }: {
-  colonia: ColoniaDetalhada;
+  colonia: ColoniaDetalhada | undefined;
   st: EstadoStatus;
   setSt: (st: EstadoStatus) => void;
   hoje: string;
   minimo: string | undefined;
   erroData: string | undefined;
 }) {
+  if (!colonia) {
+    if (st.status === "ativa") return null;
+    return (
+      <div className="space-y-3 rounded-xl border border-border bg-background p-3">
+        <p className="text-sm font-medium text-foreground">
+          Colônia já {ROTULO_STATUS_COLONIA[st.status].toLowerCase()}
+          <span className="font-normal text-muted-foreground"> · opcional</span>
+        </p>
+        <CamposDataMotivo
+          st={st}
+          setSt={setSt}
+          hoje={hoje}
+          minimo={minimo}
+          erroData={erroData}
+          ajudaData="Em branco, a data não é registrada; se escolher só o motivo, fica registrada a data de hoje, quando o cadastro for salvo."
+        />
+      </div>
+    );
+  }
+
   const mudou = st.status !== colonia.status;
   const atual = [
     colonia.statusDesde ? `desde ${formatarData(colonia.statusDesde)}` : null,
@@ -501,11 +559,47 @@ function CamposStatus({
           : `Corrigir o status atual (${ROTULO_STATUS_COLONIA[colonia.status]})`}
         <span className="font-normal text-muted-foreground"> · opcional</span>
       </p>
-      <Campo
-        rotulo="Data em que percebi"
-        erro={erroData}
-        ajuda={mudou ? "Padrão: hoje. Se percebeu antes, ajuste." : undefined}
-      >
+      <CamposDataMotivo
+        st={st}
+        setSt={setSt}
+        hoje={hoje}
+        minimo={minimo}
+        erroData={erroData}
+        ajudaData={mudou ? "Padrão: hoje. Se percebeu antes, ajuste." : undefined}
+      />
+      {!mudou && (
+        <button
+          type="button"
+          onClick={() => setSt(estadoStatusInicial(colonia))}
+          className="text-sm text-muted-foreground hover:text-foreground hover:underline"
+        >
+          Cancelar correção
+        </button>
+      )}
+    </div>
+  );
+}
+
+// "Data em que percebi" e os chips de motivo do status escolhido (`outro` abre
+// o texto). Os mesmos na edição e na criação.
+function CamposDataMotivo({
+  st,
+  setSt,
+  hoje,
+  minimo,
+  erroData,
+  ajudaData,
+}: {
+  st: EstadoStatus;
+  setSt: (st: EstadoStatus) => void;
+  hoje: string;
+  minimo: string | undefined;
+  erroData: string | undefined;
+  ajudaData: string | undefined;
+}) {
+  return (
+    <>
+      <Campo rotulo="Data em que percebi" erro={erroData} ajuda={ajudaData}>
         {(id) => (
           <Entrada
             id={id}
@@ -536,15 +630,6 @@ function CamposStatus({
           />
         )}
       </fieldset>
-      {!mudou && (
-        <button
-          type="button"
-          onClick={() => setSt(estadoStatusInicial(colonia))}
-          className="text-sm text-muted-foreground hover:text-foreground hover:underline"
-        >
-          Cancelar correção
-        </button>
-      )}
-    </div>
+    </>
   );
 }

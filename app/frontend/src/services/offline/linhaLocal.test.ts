@@ -38,6 +38,31 @@ describe("colônia", () => {
     expect(linha).toMatchObject({ id: "c9", userId: "u1", codigo: "TETRANGU-003 (provisório)", status: "ativa", statusDesde: null, coloniaMaeId: null, createdAt: AGORA, updatedAt: AGORA });
   });
 
+  it("create já morta/inativa: copia data e motivo informados; só o motivo = instante da operação; sem nenhum, nulos", () => {
+    const base = { dataEntrada: "2026-11-01T12:00:00.000Z", origem: "captura", tipoCaixa: "INPA" } as const;
+    const ctx = { userId: "u1", especies, colonias: [], agora: AGORA };
+
+    const comTudo = novaColonia(
+      "c1",
+      { ...base, status: "morta", statusDesde: "2026-11-03T12:00:00.000Z", motivoStatus: "outro", motivoStatusDetalhe: "formigas" },
+      ctx
+    );
+    expect(comTudo).toMatchObject({ status: "morta", statusDesde: "2026-11-03T12:00:00.000Z", motivoStatus: "outro", motivoStatusDetalhe: "formigas" });
+
+    const soData = novaColonia("c2", { ...base, status: "inativa", statusDesde: "2026-11-04T12:00:00.000Z" }, ctx);
+    expect(soData).toMatchObject({ status: "inativa", statusDesde: "2026-11-04T12:00:00.000Z", motivoStatus: null, motivoStatusDetalhe: null });
+
+    const soMotivo = novaColonia("c3", { ...base, status: "morta", motivoStatus: "frio" }, ctx);
+    expect(soMotivo).toMatchObject({ status: "morta", statusDesde: AGORA, motivoStatus: "frio", motivoStatusDetalhe: null });
+
+    const nenhum = novaColonia("c4", { ...base, status: "morta" }, ctx);
+    expect(nenhum).toMatchObject({ status: "morta", statusDesde: null, motivoStatus: null, motivoStatusDetalhe: null });
+
+    // Ativa: os campos não valem (o servidor recusa), nada é copiado.
+    const ativa = novaColonia("c5", { ...base, statusDesde: "2026-11-04T12:00:00.000Z", motivoStatus: "recuperada" }, ctx);
+    expect(ativa).toMatchObject({ status: "ativa", statusDesde: null, motivoStatus: null, motivoStatusDetalhe: null });
+  });
+
   it("filha sem espécie herda a da mãe (código provisório da espécie)", () => {
     const mae = colonia("m", "TETRANGU-002", { especieId: "e-jatai" });
     const linha = novaColonia(
