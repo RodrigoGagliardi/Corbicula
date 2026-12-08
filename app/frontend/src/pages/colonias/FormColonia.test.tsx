@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useColonia } from "../../hooks/useDados";
 import { coloniasApi } from "../../services/api/endpoints";
+import { pendenciaDoRegistro, substituirPendencia } from "../../services/offline/decisoes";
 import type { ColoniaDetalhada } from "../../types/api";
 import { FormColonia } from "./FormColonia";
 
@@ -72,6 +73,7 @@ beforeEach(() => {
   vi.mocked(useColonia).mockReturnValue({ data: COLONIA, isLoading: false, error: null } as unknown as ReturnType<typeof useColonia>);
   criar.mockResolvedValue({ id: "nova" } as ColoniaDetalhada);
   atualizar.mockResolvedValue({ id: "c1" } as ColoniaDetalhada);
+  vi.mocked(pendenciaDoRegistro).mockResolvedValue(null);
 });
 afterEach(() => {
   cleanup();
@@ -82,10 +84,38 @@ describe("FormColonia: editar manualmente uma pendência", () => {
   it("com ?pendencia=: avisa e salva substituindo a pendência, sem a escrita normal", async () => {
     const { substituirPendencia } = await import("../../services/offline/decisoes");
     renderizar("/app/colonias/c1/editar?pendencia=op9");
-    expect(screen.getByText(/Você está resolvendo uma pendência/)).toBeInTheDocument();
+    expect(await screen.findByText(/Você está resolvendo uma pendência/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Salvar alterações" }));
     await waitFor(() => expect(substituirPendencia).toHaveBeenCalledWith("op9", expect.objectContaining({ origem: expect.any(String) })));
     expect(atualizar).not.toHaveBeenCalled();
+  });
+
+  it("create recusado: regras da criação, com a data e o motivo da operação; trocar morta → inativa mantém a data e tira o motivo", async () => {
+    const statusDesde = new Date("2026-10-05T12:00:00").toISOString();
+    vi.mocked(useColonia).mockReturnValue({
+      data: { ...COLONIA, status: "morta", statusDesde, motivoStatus: "frio" },
+      isLoading: false,
+      error: null,
+    } as unknown as ReturnType<typeof useColonia>);
+    vi.mocked(pendenciaDoRegistro).mockResolvedValue({
+      id: "op9",
+      operacao: "create",
+      dados: { status: "morta", statusDesde, motivoStatus: "frio" },
+    } as never);
+    renderizar("/app/colonias/c1/editar?pendencia=op9");
+
+    expect(await screen.findByLabelText("Data em que percebi")).toHaveValue("2026-10-05");
+    expect(screen.queryByText("Corrigir data ou motivo")).not.toBeInTheDocument();
+    fireEvent.change(status(), { target: { value: "inativa" } });
+    expect(screen.getByLabelText("Data em que percebi")).toHaveValue("2026-10-05");
+    fireEvent.click(screen.getByRole("button", { name: "Salvar alterações" }));
+
+    await waitFor(() => expect(substituirPendencia).toHaveBeenCalledTimes(1));
+    const [opId, dados] = vi.mocked(substituirPendencia).mock.calls[0]!;
+    expect(opId).toBe("op9");
+    expect(dados).toMatchObject({ status: "inativa", statusDesde });
+    expect(dados).not.toHaveProperty("motivoStatus");
+    expect(dados).not.toHaveProperty("motivoStatusDetalhe");
   });
 
   it("?pendencia= na criação é ignorado", async () => {
@@ -95,15 +125,85 @@ describe("FormColonia: editar manualmente uma pendência", () => {
 });
 
 describe("FormColonia: status, data e motivo", () => {
-  it("criação com 'Morta': envia status morta, sem data nem motivo", async () => {
+  it("criação com 'Morta' sem preencher: campos vazios aparecem e vai só o status", async () => {
     renderizar("/app/colonias/nova");
     fireEvent.change(status(), { target: { value: "morta" } });
-    expect(screen.queryByLabelText("Data em que percebi")).not.toBeInTheDocument();
+    // A data começa vazia (nunca hoje).
+    expect(screen.getByLabelText("Data em que percebi")).toHaveValue("");
     fireEvent.click(screen.getByRole("button", { name: "Cadastrar colônia" }));
 
     await waitFor(() => expect(criar).toHaveBeenCalledTimes(1));
     const dados = criar.mock.calls[0]![0];
     expect(dados.status).toBe("morta");
+    expect(dados).not.toHaveProperty("statusDesde");
+    expect(dados).not.toHaveProperty("motivoStatus");
+    expect(dados).not.toHaveProperty("motivoStatusDetalhe");
+  });
+
+  it("criação com 'Morta' preenchendo data e motivo: envia os dois (texto só com 'outro')", async () => {
+    renderizar("/app/colonias/nova");
+    fireEvent.change(screen.getByLabelText(/^Data de entrada/), { target: { value: "2026-10-01" } });
+    fireEvent.change(status(), { target: { value: "morta" } });
+    // Só os motivos de "morta" (e outro).
+    expect(screen.queryByRole("button", { name: "Voltou a ser ativa" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Venda ou doação" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Frio" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Data em que percebi"), { target: { value: "2026-10-05" } });
+    fireEvent.click(screen.getByRole("button", { name: "Outro (texto)" }));
+    fireEvent.change(screen.getByLabelText("Descreva o motivo"), { target: { value: "formigas" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cadastrar colônia" }));
+
+    await waitFor(() => expect(criar).toHaveBeenCalledTimes(1));
+    const dados = criar.mock.calls[0]![0];
+    expect(dados).toMatchObject({ status: "morta", motivoStatus: "outro", motivoStatusDetalhe: "formigas" });
+    expect(dados.statusDesde).toBe(new Date("2026-10-05T12:00:00").toISOString());
+  });
+
+  it("criação só com o motivo: envia o motivo sem statusDesde", async () => {
+    renderizar("/app/colonias/nova");
+    fireEvent.change(status(), { target: { value: "morta" } });
+    fireEvent.click(screen.getByRole("button", { name: "Frio" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cadastrar colônia" }));
+
+    await waitFor(() => expect(criar).toHaveBeenCalledTimes(1));
+    const dados = criar.mock.calls[0]![0];
+    expect(dados).toMatchObject({ status: "morta", motivoStatus: "frio" });
+    expect(dados).not.toHaveProperty("statusDesde");
+  });
+
+  it("criação: trocar entre Inativa e Morta mantém a data e tira o motivo que não serve", async () => {
+    renderizar("/app/colonias/nova");
+    fireEvent.change(screen.getByLabelText(/^Data de entrada/), { target: { value: "2026-10-01" } });
+    fireEvent.change(status(), { target: { value: "morta" } });
+    fireEvent.change(screen.getByLabelText("Data em que percebi"), { target: { value: "2026-10-05" } });
+    fireEvent.click(screen.getByRole("button", { name: "Frio" }));
+    fireEvent.change(status(), { target: { value: "inativa" } });
+    expect(screen.getByLabelText("Data em que percebi")).toHaveValue("2026-10-05");
+    fireEvent.click(screen.getByRole("button", { name: "Cadastrar colônia" }));
+
+    await waitFor(() => expect(criar).toHaveBeenCalledTimes(1));
+    const dados = criar.mock.calls[0]![0];
+    expect(dados).toMatchObject({ status: "inativa", statusDesde: new Date("2026-10-05T12:00:00").toISOString() });
+    expect(dados).not.toHaveProperty("motivoStatus");
+  });
+
+  it("criação: data do status anterior à entrada não salva; campos escondidos para 'Ativa'", async () => {
+    renderizar("/app/colonias/nova");
+    expect(screen.queryByLabelText("Data em que percebi")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/^Data de entrada/), { target: { value: "2026-10-01" } });
+    fireEvent.change(status(), { target: { value: "inativa" } });
+    fireEvent.change(screen.getByLabelText("Data em que percebi"), { target: { value: "2026-09-01" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cadastrar colônia" }));
+    expect(await screen.findByText("A data não pode ser anterior à entrada da colônia.")).toBeInTheDocument();
+    expect(criar).not.toHaveBeenCalled();
+
+    // De volta a Ativa: campos somem e nada de data/motivo vai.
+    fireEvent.change(status(), { target: { value: "ativa" } });
+    expect(screen.queryByLabelText("Data em que percebi")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cadastrar colônia" }));
+    await waitFor(() => expect(criar).toHaveBeenCalledTimes(1));
+    const dados = criar.mock.calls[0]![0];
+    expect(dados.status).toBe("ativa");
     expect(dados).not.toHaveProperty("statusDesde");
     expect(dados).not.toHaveProperty("motivoStatus");
   });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   diaLocal,
+  estadoStatusCriacao,
   estadoStatusInicial,
   dataMinimaStatus,
   FONTES_CLIMA,
@@ -13,12 +14,14 @@ import {
   motivosDoStatus,
   payloadContextoAvaliacao,
   payloadStatus,
+  payloadStatusCriacao,
   rotuloMotivoInspecao,
   rotuloFonteClima,
   rotuloMotivoAcao,
   rotuloMotivoStatus,
   temClima,
   trocarStatus,
+  trocarStatusCriacao,
   type EstadoStatus,
   type StatusOriginal,
 } from "./vocabularios";
@@ -146,6 +149,57 @@ describe("clima no detalhe da avaliação", () => {
     expect(rotuloMotivoAcao("preventiva")).toBe("Preventiva (calendário, estação, rotina)");
     expect(rotuloMotivoAcao("mutirao")).toBe("mutirao");
     expect(rotuloMotivoStatus("novo_codigo")).toBe("novo_codigo");
+  });
+});
+
+describe("status na criação da colônia (estadoStatusCriacao, trocarStatusCriacao, payloadStatusCriacao)", () => {
+  it("estado inicial: data vazia e sem motivo; num create parado, os campos da operação", () => {
+    expect(estadoStatusCriacao()).toEqual({ status: "ativa", desde: "", motivo: null, detalhe: "", corrigindo: false });
+    expect(estadoStatusCriacao("morta", { motivoStatus: "frio" })).toMatchObject({ status: "morta", desde: "", motivo: "frio" });
+    const instante = new Date(2026, 10, 5, 12).toISOString();
+    expect(estadoStatusCriacao("morta", { statusDesde: instante, motivoStatus: "outro", motivoStatusDetalhe: "formigas" })).toMatchObject({
+      desde: "2026-11-05",
+      motivo: "outro",
+      detalhe: "formigas",
+    });
+  });
+
+  it("troca entre inativa e morta mantém a data e só o motivo compatível; para ativa, limpa tudo", () => {
+    const morta: EstadoStatus = { status: "morta", desde: "2026-11-05", motivo: "frio", detalhe: "", corrigindo: false };
+    expect(trocarStatusCriacao(morta, "inativa")).toMatchObject({ status: "inativa", desde: "2026-11-05", motivo: null });
+    const outro: EstadoStatus = { ...morta, motivo: "outro", detalhe: "formigas" };
+    expect(trocarStatusCriacao(outro, "inativa")).toMatchObject({ desde: "2026-11-05", motivo: "outro", detalhe: "formigas" });
+    expect(trocarStatusCriacao(outro, "ativa")).toEqual(estadoStatusCriacao("ativa"));
+  });
+
+  it("ativa: só o status, mesmo com data ou motivo no estado", () => {
+    expect(payloadStatusCriacao({ status: "ativa", desde: HOJE, motivo: "recuperada", detalhe: "x", corrigindo: false }, AGORA)).toEqual({
+      status: "ativa",
+    });
+  });
+
+  it("sem data nem motivo: só o status; só o motivo: sem statusDesde", () => {
+    expect(payloadStatusCriacao(estadoStatusCriacao("morta"), AGORA)).toEqual({ status: "morta" });
+    expect(payloadStatusCriacao({ ...estadoStatusCriacao("morta"), motivo: "frio" }, AGORA)).toEqual({ status: "morta", motivoStatus: "frio" });
+  });
+
+  it("data e motivo: hoje segue instanteDoDia, outro dia é meio-dia local; motivo incompatível sai; texto só com outro", () => {
+    const base = estadoStatusCriacao("morta");
+    expect(payloadStatusCriacao({ ...base, desde: HOJE, motivo: "frio" }, AGORA)).toEqual({
+      status: "morta",
+      statusDesde: MEIO_DIA_HOJE,
+      motivoStatus: "frio",
+    });
+    expect(payloadStatusCriacao({ ...base, desde: "2026-11-01", motivo: "venda_doacao", detalhe: "x" }, AGORA)).toEqual({
+      status: "morta",
+      statusDesde: new Date(2026, 10, 1, 12).toISOString(),
+    });
+    expect(payloadStatusCriacao({ ...base, motivo: "outro", detalhe: "  formigas  " }, AGORA)).toEqual({
+      status: "morta",
+      motivoStatus: "outro",
+      motivoStatusDetalhe: "formigas",
+    });
+    expect(payloadStatusCriacao({ ...base, motivo: "outro", detalhe: "   " }, AGORA)).toEqual({ status: "morta", motivoStatus: "outro" });
   });
 });
 

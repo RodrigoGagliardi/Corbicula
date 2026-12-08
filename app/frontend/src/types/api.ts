@@ -298,7 +298,9 @@ export interface ColoniaInput {
   longitude?: number | null;
   observacoes?: string | null;
   frequenciaInspecaoDias?: number | null;
-  // Só no PATCH: data e motivo da mudança de status (ou correção da última).
+  // PATCH: data e motivo da mudança de status (ou correção da última). Create:
+  // só com status inativa/morta, e só quando informados (com data ou motivo, o
+  // servidor grava a primeira entrada do histórico; ativa com eles = 400).
   statusDesde?: string;
   motivoStatus?: MotivoStatusCodigo | null;
   motivoStatusDetalhe?: string | null;

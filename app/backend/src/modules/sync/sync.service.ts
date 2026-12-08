@@ -77,7 +77,13 @@ async function aplicar(op: OperacaoSync, userId: string): Promise<Omit<Resultado
   if (op.operacao === "create") {
     if (existente) return aplicado;
     const dados = { ...op.dados, id: op.entidadeId };
-    if (op.tipo === "colonia") await coloniasService.criar(userId, criarColoniaSchema.parse(dados));
+    if (op.tipo === "colonia") {
+      // Colônia criada offline já inativa/morta, só com motivo: a data padrão é
+      // o instante da operação no cliente (como no update).
+      await coloniasService.criar(userId, criarColoniaSchema.parse(dados), {
+        statusDesdePadrao: new Date(op.criadoEm),
+      });
+    }
     if (op.tipo === "producao") await producoesService.criar(userId, criarProducaoSchema.parse(dados));
     if (op.tipo === "avaliacao") {
       await avaliacoesService.criar(exigirColoniaId(op, null), userId, criarAvaliacaoSchema.parse(dados));

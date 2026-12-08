@@ -289,6 +289,8 @@ export async function descartarPendencia(opId: string): Promise<void> {
   await concluir(db, usuarioId, planoDescartar(fila, await lerFotos(db), op));
 }
 
+const CAMPOS_STATUS_CRIACAO = new Set(["statusDesde", "motivoStatus", "motivoStatusDetalhe"]);
+
 type DadosEdicao = Partial<ColoniaInput> | Partial<AvaliacaoInput> | Partial<Omit<ProducaoInput, "coloniaId">>;
 
 // Salvar o formulário aberto por "Editar manualmente". Valida como uma escrita
@@ -306,7 +308,14 @@ export async function substituirPendencia(opId: string, dados: DadosEdicao): Pro
   const criacao = op.operacao === "create";
   // A operação parada fica por baixo do formulário: uma mudança que ele não reenvia
   // (ex.: o status, já aplicado na linha local) não se perde.
-  let dadosFinais = { ...op.dados, ...dados } as Record<string, unknown>;
+  // Exceção: no create de colônia, data e motivo do status vêm inteiros do
+  // formulário (ausentes = não informados); os da operação parada não ficam por
+  // baixo (ex.: um motivo de morte depois de trocar o status para ativa).
+  const anteriores =
+    criacao && op.tipo === "colonia"
+      ? Object.fromEntries(Object.entries(op.dados).filter(([campo]) => !CAMPOS_STATUS_CRIACAO.has(campo)))
+      : op.dados;
+  let dadosFinais = { ...anteriores, ...dados } as Record<string, unknown>;
   // Conflito: o formulário traz todos os campos, preenchidos com a versão do
   // aparelho. Vão só os que diferem do servidor e que o usuário mudou (em relação
   // à base) ou que estavam em conflito; o resto fica como o servidor tem.

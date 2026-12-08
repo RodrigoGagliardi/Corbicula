@@ -438,7 +438,16 @@ Legenda: ✅ pronta · ◐ parcial · 🚧 rota com página "em construção"
 - Histórico de alterações (quem, quando)
 
 > **Implementado (09/11/2026) — mudança de status com data e motivo** (`FormColonia.tsx`, regras em
-> `utils/vocabularios.ts`). Na criação (tela 9) só se escolhe o status; nada muda ali.
+> `utils/vocabularios.ts`). Na criação (tela 9), desde 07/12/2026, escolher Inativa ou Morta mostra
+> os mesmos campos (data e chips de motivo do status, `outro` com texto), todos opcionais; a data
+> **começa vazia** (nunca pré-preenchida com hoje), com mínimo no dia de entrada e sem data futura.
+> O POST só leva `statusDesde`/`motivoStatus`/`motivoStatusDetalhe` quando informados; com data ou
+> motivo, o servidor já grava a primeira entrada do histórico (status anterior vazio) e, só com o
+> motivo, a data é o momento do registro (offline, o da operação no aparelho). Sem data nem motivo,
+> nada de status é gravado, como antes. Colônia criada Ativa não mostra os campos.
+> Trocar entre Inativa e Morta mantém a data digitada e só tira um motivo que não serve ao novo
+> status. "Editar manualmente" de uma criação recusada pelo servidor abre o formulário com essas
+> mesmas regras (data e motivo da operação recusada, nunca a data de hoje preenchida sozinha).
 > - Ao trocar o status no formulário de edição aparecem, logo abaixo, **"Data em que percebi"**
 >   (padrão hoje, sem data futura nem anterior à entrada da colônia ou à data do status atual, para o
 >   histórico não sair de ordem) e os **chips de motivo** do status novo:

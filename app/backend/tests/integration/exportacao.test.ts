@@ -406,6 +406,27 @@ describe("exportação — dados de desfecho: formato JSON e isolamento", () => 
     expect(linha!["atualizado_em"]! > linha!["registrado_em"]!).toBe(true);
   });
 
+  it("colônia cadastrada já morta: com data e motivo, a entrada sai com status_anterior vazio; sem eles, status_desde vazio e nenhuma entrada", async () => {
+    const { api: v } = await novoUsuario(app);
+    const comDados = await criarColonia(v, { status: "morta", statusDesde: "2026-03-01T12:00:00.000Z", motivoStatus: "frio" });
+    const semDados = await criarColonia(v, { status: "morta" });
+
+    const historico = lerCsv((await v.get("/exportacao/historico-status")).texto);
+    expect(historico).toHaveLength(1);
+    expect(historico[0]).toMatchObject({
+      colonia_codigo: comDados.codigo,
+      status_anterior: "",
+      status_novo: "morta",
+      data_percebida: "2026-03-01T12:00:00.000Z",
+      motivo: "frio",
+      classe_motivo: "evento",
+    });
+
+    const colonias = lerCsv((await v.get("/exportacao/colonias")).texto);
+    expect(colonias.find((l) => l["codigo"] === comDados.codigo)!["status_desde"]).toBe("2026-03-01T12:00:00.000Z");
+    expect(colonias.find((l) => l["codigo"] === semDados.codigo)).toMatchObject({ status_desde: "", motivo_status: "" });
+  });
+
   it("historico-status e protocolos nunca trazem dados de outro usuário", async () => {
     const dono = await novoUsuario(app);
     const [pid] = await criarParametros(dono.api, 1);
