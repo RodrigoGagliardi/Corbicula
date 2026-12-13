@@ -32,7 +32,7 @@ Legenda: ✅ pronta · ◐ parcial · 🚧 rota com página "em construção"
 | 31 | Perfil do Usuário | ◐ nome, e-mail, senha e exclusão da conta; sem foto, tipo de meliponicultor nem bio (o schema não tem esses campos) |
 | 32 | Dados do Meliponário | ✅ |
 | 33 | Preferências | ◐ tema e frequência de inspeção; sem idioma, unidades, formato de data e notificações |
-| 34 | Exportar/Importar Dados | ◐ exportação CSV/JSON e backup completo; sem importar, fotos em zip, Excel e PDF |
+| 34 | Exportar e restaurar dados | ◐ exportação CSV/JSON, backup completo e restauração do backup (13/12/2026); sem fotos em zip, Excel e PDF |
 | 35 | Sincronização Offline | ✅ (12/11/2026; demonstração em `docs/demonstracao-offline.md`) |
 
 ```
@@ -92,7 +92,7 @@ Legenda: ✅ pronta · ◐ parcial · 🚧 rota com página "em construção"
 │  31. Perfil do Usuário                                   │
 │  32. Dados do Meliponário                                │
 │  33. Preferências                                        │
-│  34. Exportar/Importar Dados                             │
+│  34. Exportar e restaurar dados                          │
 │  35. Sincronização Offline                               │
 └─────────────────────────────────────────────────────────┘
 ```
@@ -1230,7 +1230,7 @@ MAND-005
 
 ---
 
-### **34. Exportar/Importar Dados** `/app/configuracoes/dados`
+### **34. Exportar e restaurar dados** `/app/configuracoes/dados`
 
 **Objetivo:** Portabilidade e backup (relevante para LGPD e uso científico)
 
@@ -1247,6 +1247,24 @@ MAND-005
 
 **Excluir:**
 - Opção de apagar todos os dados (direito do usuário)
+
+> **Implementado** — `pages/configuracoes/Dados.tsx` ("Exportar e restaurar dados"):
+> - **Exportar:** backup completo (JSON) e colônias, avaliações e produção em CSV ou JSON
+>   (filtros por período/colônia nos históricos).
+> - **Restaurar backup (13/12/2026):** escolha do arquivo `.json` → prévia (data da exportação,
+>   meliponário e contagens de colônias, avaliações, colheitas, mudanças de status, parâmetros e
+>   protocolos; aviso das fotos que não entram) → "Restaurar" → resumo do que entrou (parâmetros
+>   criados, já existentes e reativados; meliponário importado ou mantido; fotos não importadas;
+>   espécies fora do catálogo e colônias gravadas sem espécie). Depois, carga completa da cópia
+>   local ("Baixando os dados para este aparelho…", com "Tentar de novo" se falhar). Só numa conta
+>   sem colônias, avaliações nem colheitas (409 do servidor); escolher o arquivo e restaurar ficam
+>   desabilitados sem conexão ou com mudanças/fotos do aparelho ainda não enviadas, com o motivo.
+>   Arquivo de outro tipo ou acima de 50 MB é recusado já na escolha. Antes de enviar, a fila e as fotos
+>   do aparelho são conferidas de novo no banco local. Sem resposta do servidor (prazo de 300 s ou conexão
+>   caída), a tela avisa que o backup pode já ter sido restaurado e oferece baixar a cópia local para
+>   conferir. Regras em `docs/exportacao.md`.
+> - **Importar parâmetros:** na tela 18 (Templates de Parâmetros).
+> - Não feito: fotos em zip, Excel, PDF; apagar todos os dados é a exclusão da conta (tela 31).
 
 ---
 

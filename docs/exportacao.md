@@ -21,6 +21,7 @@ os dados do usuário autenticado. Respostas vêm como anexo
 | `GET /exportacao/historico-status` | `formato`, `coloniaId`, `desde`, `ate` (pela data percebida) | Uma linha por mudança de status de colônia |
 | `GET /exportacao/protocolos` | — (só JSON) | Os protocolos de avaliação: parâmetros e critérios aplicados, hash e template de origem |
 | `GET /exportacao/backup` | — | JSON estruturado com todos os dados do usuário |
+| `POST /exportacao/backup/importar` | — (body: o arquivo do backup, até 50 MB) | Restaura o backup numa conta sem colônias, avaliações nem colheitas — ver "Restaurar o backup" |
 | `GET /parametros/exportar` | — | Os parâmetros de avaliação (critérios + critérios por espécie), reimportáveis — ver abaixo |
 
 `formato` = `csv` (padrão) ou `json`. Datas dos filtros em ISO 8601 (`2026-01-01` ou `2026-01-01T00:00:00Z`).
@@ -217,6 +218,62 @@ por espécie), `colonias`, `avaliacoes` (com parâmetros), `producoes`, `fotos`
 (metadados + `url`), `historicoStatus` e `protocolos`. Os campos que o banco guarda como JSON em texto já saem
 convertidos em objeto. Os arquivos de imagem **não** entram no JSON (a
 exportação em zip ainda está pendente).
+
+### Restaurar o backup
+
+`POST /exportacao/backup/importar` recebe o próprio arquivo de
+`GET /exportacao/backup` (corpo JSON, até 50 MB; acima, 413) e o grava na conta
+autenticada. Na tela: *Configurações → Exportar e restaurar dados → Restaurar
+backup* (só online e com a fila do aparelho vazia; depois de gravar, o app faz
+uma carga completa da cópia local).
+
+- **Só em conta vazia:** sem colônias, avaliações nem colheitas (parâmetros e
+  meliponário podem existir). Senão, 409 *"Só dá para restaurar um backup numa
+  conta sem colônias, avaliações nem colheitas."*
+- **Tudo ou nada:** o arquivo inteiro é validado antes de gravar, e a gravação é
+  uma transação só. Arquivo de outro tipo (parâmetros, CSV, `metadados.fonte`
+  ≠ `Corbicula` ou `recurso` ≠ `backup`): 400 *"Este arquivo não é um backup do
+  Corbicula."*. Campo inválido ou relação quebrada (avaliação de colônia que não
+  está no arquivo, parâmetro avaliado sem par, id ou código repetido): 400 com
+  `detalhes: [{ campo, mensagem }]`, a mensagem começando pelo registro e campo
+  (`avaliacoes[1].coloniaId: …`).
+- **Nada é recalculado:** códigos das colônias, datas, score e status das
+  avaliações, clima e `clima_fonte` (sem nova busca na Open-Meteo), protocolo,
+  motivos e histórico de status entram como vieram.
+- **Ids novos** para todos os registros, com as relações remapeadas. `createdAt`
+  (`registrado_em`) é o original; `updatedAt` (`atualizado_em`) é o momento da
+  restauração, para o PWA baixar tudo. Exceção: no histórico de status o
+  `updatedAt` original é mantido, porque indica uma entrada corrigida.
+- **Parâmetros** casados pelo nome sem diferenciar maiúsculas/acentos (a regra da
+  importação de parâmetros): o que a conta já tem fica com os critérios dela
+  (reativado se o do backup estava ativo); os demais são criados com os critérios
+  do backup, inclusive os inativos referenciados por avaliações. Conta sem
+  parâmetros recebe a ordem do backup.
+- **Espécies** pelo código Kew. Código fora do catálogo desta instalação: a
+  colônia entra sem espécie (o código dela é mantido) e o critério por espécie é
+  ignorado; os dois aparecem no resumo.
+- **Protocolos** casados pelo `hash` com os que a conta já tem; os demais são
+  gravados como vieram.
+- **Meliponário:** o da conta é mantido; sem ele, entra o do backup.
+- **Fotos** não entram (os arquivos não estão no JSON); o resumo diz quantas.
+- Alertas resolvidos e preferências não estão no backup. E-mail, nome e senha da
+  conta nunca mudam.
+
+Resposta (resumo):
+
+```json
+{
+  "colonias": 4, "avaliacoes": 3, "producoes": 2, "historicoStatus": 2,
+  "protocolos": { "criados": 3, "existentes": 0 },
+  "parametros": { "criados": ["Sanidade"], "existentes": ["População"], "reativados": [] },
+  "meliponario": "importado",
+  "fotosNaoImportadas": 1,
+  "especiesIgnoradas": [], "coloniasSemEspecie": []
+}
+```
+
+`meliponario` = `importado`, `mantido` (a conta já tinha) ou `ausente` (nem a
+conta nem o backup tinham).
 
 ### parâmetros (JSON reimportável)
 

@@ -19,7 +19,12 @@ const ITENS: ItemConfiguracao[] = [
     icone: Warehouse,
   },
   { rota: "preferencias", titulo: "Preferências", descricao: "Tema e frequência de inspeção sugerida.", icone: Settings },
-  { rota: "dados", titulo: "Exportar dados", descricao: "CSV e JSON para análise e backup completo.", icone: Database },
+  {
+    rota: "dados",
+    titulo: "Exportar e restaurar dados",
+    descricao: "CSV e JSON para análise, backup completo e restauração do backup.",
+    icone: Database,
+  },
   {
     rota: "sync",
     titulo: "Sincronização offline",

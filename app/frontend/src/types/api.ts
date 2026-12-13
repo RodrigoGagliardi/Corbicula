@@ -377,6 +377,22 @@ export interface ResumoAplicacao {
   especiesIgnoradas: string[];
 }
 
+// ─── Restaurar backup (tela 34) ──────────────────────────────────────────────
+
+// Resposta de POST /exportacao/backup/importar.
+export interface ResumoImportacao {
+  colonias: number;
+  avaliacoes: number;
+  producoes: number;
+  historicoStatus: number;
+  protocolos: { criados: number; existentes: number };
+  parametros: { criados: string[]; existentes: string[]; reativados: string[] };
+  meliponario: "importado" | "mantido" | "ausente";
+  fotosNaoImportadas: number;
+  especiesIgnoradas: string[];
+  coloniasSemEspecie: string[];
+}
+
 // ─── Central de Alertas (tela 30) ────────────────────────────────────────────
 
 export type TipoAlerta = "nunca_avaliada" | "sem_inspecao" | "score_baixo" | "queda_score" | "parametro_ruim";

@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from "fastify/types/plugin";
 import type { FastifyReply } from "fastify/types/reply";
 import { authenticate } from "../../shared/middleware/authenticate";
 import { gerarCsv, type LinhaCsv } from "./csv";
+import { importarBackup } from "./exportacao.importar";
 import {
   COLUNAS_AVALIACOES,
   COLUNAS_COLONIAS,
@@ -19,6 +20,9 @@ import {
 } from "./exportacao.types";
 
 const hoje = () => new Date().toISOString().slice(0, 10);
+
+// Tamanho máximo do backup enviado para restaurar (o padrão do Fastify é 1 MiB).
+export const LIMITE_BACKUP_BYTES = 50 * 1024 * 1024;
 
 // CSV: apenas os dados (o dicionário de dados está em docs/exportacao.md).
 // JSON: { metadados, dados } — metadados incluem filtros e metodologia.
@@ -123,4 +127,19 @@ export const exportacaoRoutes: FastifyPluginAsync = async (app) => {
     reply.header("Content-Disposition", `attachment; filename="corbicula_backup_${hoje()}.json"`);
     return reply.type("application/json; charset=utf-8").send(backup);
   });
+
+  app.post("/backup/importar", {
+    bodyLimit: LIMITE_BACKUP_BYTES,
+    schema: {
+      tags: ["exportacao"],
+      summary: "Restaura um backup completo (JSON de GET /exportacao/backup)",
+      description:
+        "Body: o próprio arquivo do backup (até 50 MB). Só numa conta sem colônias, avaliações nem colheitas " +
+        "(409); parâmetros e meliponário podem existir. Valida o arquivo inteiro (400 com o registro e o campo) e " +
+        "grava tudo numa transação, com ids novos: códigos das colônias, datas, score, clima, protocolo e " +
+        "histórico de status entram como vieram. Parâmetros casados pelo nome (os da conta mantêm os critérios), " +
+        "espécies pelo código Kew (fora do catálogo = colônia sem espécie), protocolos pelo hash; o meliponário " +
+        "da conta é mantido. Fotos não são importadas (só contadas). Devolve o resumo do que entrou.",
+    },
+  }, async (request) => importarBackup(request.userId, request.body));
 };

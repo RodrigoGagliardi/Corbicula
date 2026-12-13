@@ -421,6 +421,7 @@ Classificação:
 - Exportar avaliações (período específico)
 - Exportar fotos (zip)
 - Exportar backup completo
+- Restaurar o backup completo numa conta sem colônias, avaliações nem colheitas (13/12/2026; regras em `docs/exportacao.md`)
 
 ---
 
@@ -637,7 +638,7 @@ Status do score: verde / lima / âmbar / vermelho (semânticas, não mudam com o
 - ✅ Autenticação
 - ✅ Offline (PWA): cópia local, escrita offline de colônias, avaliações, colheitas e fotos, sincronização automática (inclusive com o app fechado, onde o navegador oferece), conflitos e tela de Sincronização
 - ✅ Docker setup completo
-- ◐ Configurações: perfil (com troca de senha e exclusão da conta), meliponário, preferências e exportação prontos; falta importar backup
+- ✅ Configurações: perfil (com troca de senha e exclusão da conta), meliponário, preferências, exportação e restauração do backup
 
 **Tecnologias:**
 - Frontend: React + TypeScript + Vite + PWA
@@ -665,7 +666,7 @@ Status do score: verde / lima / âmbar / vermelho (semânticas, não mudam com o
 - ✅ Registro de colheitas (adiantado: entrou junto com o MVP)
 - ✅ Calendário de inspeções (mês com inspeções, colheitas, divisões e sugestões; frequência por colônia; sem agendamentos)
 - ✅ Sistema de alertas: central em `/app/alertas` (calculados das inspeções, resolver/reabrir, contador no menu); faltam avisos por e-mail/push
-- ◐ Exportação de dados: API completa (CSV/JSON + backup), tela de exportação nas Configurações e exportação filtrada nos históricos; falta importar e as fotos em zip
+- ◐ Exportação de dados: API completa (CSV/JSON + backup e restauração do backup), tela de exportação e restauração nas Configurações e exportação filtrada nos históricos; faltam as fotos em zip
 - ◐ Melhorias de UX (contínuo)
 
 ### **Fase 4: Machine Learning**
@@ -836,7 +837,7 @@ Escolhida por ser permissiva e incluir proteção de patentes — adequada a um 
 
 **Tecnologia:** Node.js + Python + React + PostgreSQL (UUID) + Docker
 
-**Status:** Em desenvolvimento. O backend do MVP está completo e testado; o frontend tem as telas do MVP, incluindo configurações e o modo offline (PWA); faltam importar backup, fotos em zip e as análises (Fase 2)  
+**Status:** Em desenvolvimento. O backend do MVP está completo e testado; o frontend tem as telas do MVP, incluindo configurações e o modo offline (PWA); faltam fotos em zip e as análises (Fase 2)  
 **Licença:** Apache 2.0
 
 ---

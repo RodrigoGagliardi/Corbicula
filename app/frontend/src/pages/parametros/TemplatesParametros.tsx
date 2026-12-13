@@ -5,6 +5,7 @@ import { Link } from "react-router";
 import { Botao } from "../../components/ui/Botao";
 import { CabecalhoPagina, Cartao, Selo } from "../../components/ui/Cartao";
 import { AvisoSemConexao, Carregando, ErroCarregamento, MensagemErro } from "../../components/ui/Estados";
+import { SeletorArquivo } from "../../components/ui/SeletorArquivo";
 import { chaves, useParametros, useTemplatesParametros } from "../../hooks/useDados";
 import { parametrosApi } from "../../services/api/endpoints";
 import type { ArquivoParametros, CriteriosTexto, ModoAplicacao, Parametro, ResumoAplicacao, TemplateParametros } from "../../types/api";
@@ -194,27 +195,6 @@ function Criterios({ criterioBom, criterioMedio, criterioRuim }: CriteriosTexto)
       <div><dt className="inline font-medium text-atencao">Médio: </dt><dd className="inline text-muted-foreground">{criterioMedio}</dd></div>
       <div><dt className="inline font-medium text-critica">Ruim: </dt><dd className="inline text-muted-foreground">{criterioRuim}</dd></div>
     </dl>
-  );
-}
-
-function SeletorArquivo({ aoEscolher }: { aoEscolher: (f: File | undefined) => void }) {
-  const id = useId();
-  return (
-    <div>
-      <label htmlFor={id} className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-input bg-card px-4 py-2.5 text-sm font-medium text-foreground hover:bg-muted">
-        <FileUp className="size-4" aria-hidden /> Escolher arquivo .json
-      </label>
-      <input
-        id={id}
-        type="file"
-        accept="application/json,.json"
-        className="sr-only"
-        onChange={(e) => {
-          aoEscolher(e.target.files?.[0]);
-          e.target.value = ""; // permite escolher o mesmo arquivo de novo
-        }}
-      />
-    </div>
   );
 }
 

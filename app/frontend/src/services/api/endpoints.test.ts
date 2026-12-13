@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../store/auth";
 import { API_URL } from "./client";
-import { alertasApi, syncApi } from "./endpoints";
+import { alertasApi, exportacaoApi, syncApi } from "./endpoints";
 
 // Contrato com o backend (GET /sync/alteracoes?desde=, app/backend/src/modules/sync).
 const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ servidorEm: "x" }), { status: 200 }));
@@ -49,5 +49,16 @@ describe("syncApi.alteracoes", () => {
 
   it("devolve o corpo da resposta", async () => {
     await expect(syncApi.alteracoes()).resolves.toEqual({ servidorEm: "x" });
+  });
+});
+
+describe("exportacaoApi.restaurarBackup", () => {
+  it("envia o próprio arquivo do backup em POST /exportacao/backup/importar", async () => {
+    const backup = { metadados: { fonte: "Corbicula", recurso: "backup" }, colonias: [] };
+    await exportacaoApi.restaurarBackup(backup);
+    expect(urlPedida()).toBe(`${API_URL}/exportacao/backup/importar`);
+    const init = fetchMock.mock.calls[0]![1]!;
+    expect(init).toMatchObject({ method: "POST", headers: { "Content-Type": "application/json" } });
+    expect(JSON.parse(String(init.body))).toEqual(backup);
   });
 });
