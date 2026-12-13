@@ -465,6 +465,8 @@ Legenda: ✅ pronta · ◐ parcial · 🚧 rota com página "em construção"
 >   futura, e à noite "agora" já seria o dia seguinte em UTC). A comparação usa a colônia como estava
 >   ao abrir o formulário: uma atualização em segundo plano não desfaz uma mudança feita em outro
 >   aparelho. Erro do servidor aparece no formulário.
+> - Aberto por "Editar manualmente" (tela 35, `?pendencia=`), o topo mostra a nota da pendência com os
+>   campos em conflito (aparelho × servidor) ou o motivo da recusa (08/12/2026).
 
 ---
 
@@ -696,6 +698,8 @@ Novembro 2024
 > Desde 09/11/2026 os chips de motivo da inspeção e de cada ação vêm pré-preenchidos com o que foi
 > salvo; um motivo desmarcado vai como `null` (apagado). O protocolo da avaliação só muda se o
 > conjunto de parâmetros avaliados mudar (regra do servidor).
+> Aberta por "Editar manualmente" (tela 35, `?pendencia=`), o topo mostra a nota da pendência com os
+> campos em conflito (aparelho × servidor) ou o motivo da recusa (08/12/2026).
 
 **Regras:**
 - Só pode editar avaliações dos últimos 7 dias
@@ -1105,6 +1109,9 @@ MAND-005
 - Baixo atrito, evento pontual
 - Ao salvar, atualiza a produção acumulada da colônia
 
+> A edição de uma colheita aberta por "Editar manualmente" (tela 35, `?pendencia=`) mostra no topo a
+> nota da pendência com os campos em conflito (aparelho × servidor) ou o motivo da recusa (08/12/2026).
+
 ---
 
 ### **27. Histórico de Produção** `/app/producao`
@@ -1262,6 +1269,15 @@ MAND-005
 > - **Pendências de decisão:** conflito no mesmo campo (as duas versões lado a lado; manter a do servidor,
 >   manter a deste aparelho ou editar manualmente) e mudança recusada pelo servidor (editar manualmente ou
 >   descartar, com o que sai junto). Conflitos em campos diferentes se juntam sozinhos e não aparecem aqui.
+> - **"Editar manualmente"** (08/12/2026) abre o formulário de colônia, avaliação ou colheita com `?pendencia=`.
+>   A nota do topo ("Você está resolvendo uma pendência…") traz, num conflito, a mesma tabela desta tela
+>   (Campo / Neste aparelho / No servidor, mesmos rótulos e valores legíveis) só com os campos em conflito, e,
+>   numa recusa, "O servidor recusou esta mudança: {motivo}" ("motivo não informado" sem motivo). A tabela é só
+>   consulta: o formulário começa com a versão deste aparelho e o usuário digita o valor que quer manter. A versão
+>   do servidor vem do que a operação parada já guarda; só os nomes (espécies, parâmetros, colônias) são
+>   procurados como nesta tela. Se a operação já foi resolvida, ou se a primeira parada do registro é outra,
+>   fica só a nota. Salvar substitui a operação parada como antes. Tabela e nomes (parâmetros, colônias,
+>   espécies) vêm de `components/features/ConflitosPendencia.tsx`, compartilhado com esta tela.
 > - **Fila de envio** (mudanças que ainda não chegaram ao servidor).
 > - **Fotos guardadas neste aparelho** (13/11/2026): miniatura, registro e situação — aguardando envio, esperando uma decisão
 >   (o registro depende de uma mudança parada) ou recusada pelo servidor (com o motivo). A recusada tem "Tentar de novo";

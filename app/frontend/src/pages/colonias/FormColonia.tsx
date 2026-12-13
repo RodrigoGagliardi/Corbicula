@@ -274,7 +274,7 @@ function Formulario({
         titulo={colonia ? `Editar ${colonia.codigo}` : "Nova colônia"}
         subtitulo={colonia ? undefined : "O código é gerado automaticamente a partir da espécie (ex.: TETRANGU-001)."}
       />
-      {pendencia && <NotaResolvendoPendencia />}
+      {colonia && pendencia && <NotaResolvendoPendencia entidadeId={colonia.id} pendencia={pendencia} />}
       {colonia && !pendencia && <AvisoPendencia entidadeId={colonia.id} />}
 
       <form onSubmit={enviar} className="space-y-4" noValidate>

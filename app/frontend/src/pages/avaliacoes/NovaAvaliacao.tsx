@@ -267,7 +267,7 @@ export function FormularioAvaliacao({
             : (colonia.especie?.nomePopular ?? "Espécie não identificada")
         }
       />
-      {pendencia && <NotaResolvendoPendencia />}
+      {avaliacao && pendencia && <NotaResolvendoPendencia entidadeId={avaliacao.id} pendencia={pendencia} />}
       {avaliacao && !pendencia && <AvisoPendencia entidadeId={avaliacao.id} />}
 
       {/* Progresso + prévia do score, sempre visível no topo durante a rolagem */}
