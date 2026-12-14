@@ -23,6 +23,7 @@ os dados do usuário autenticado. Respostas vêm como anexo
 | `GET /exportacao/backup` | — | JSON estruturado com todos os dados do usuário |
 | `GET /exportacao/fotos` | — | Zip com as imagens de todas as fotos e o índice `fotos.json` — ver "fotos (zip)" |
 | `POST /exportacao/backup/importar` | — (body: o arquivo do backup, até 50 MB) | Restaura o backup numa conta sem colônias, avaliações nem colheitas — ver "Restaurar o backup" |
+| `POST /exportacao/fotos/importar` | — (multipart, campo `arquivo`: o zip de fotos, até 4 GB) | Restaura as imagens numa conta sem fotos — ver "Restaurar as fotos" |
 | `GET /parametros/exportar` | — | Os parâmetros de avaliação (critérios + critérios por espécie), reimportáveis — ver abaixo |
 
 `formato` = `csv` (padrão) ou `json`. Datas dos filtros em ISO 8601 (`2026-01-01` ou `2026-01-01T00:00:00Z`).
@@ -284,8 +285,8 @@ uma restauração das fotos precisa para achar o registro numa conta com ids nov
 | `colheita` | `{ id, dataColheita, tipoProduto }`, ou `null` |
 
 `ausentes` tem os mesmos campos, sem `arquivo` e com a `url` do registro.
-`metadados.totalRegistros` conta as fotos que entraram no zip. Importar o zip
-numa conta restaurada ainda não existe.
+`metadados.totalRegistros` conta as fotos que entraram no zip. O zip volta para
+uma conta restaurada por `POST /exportacao/fotos/importar` (abaixo).
 
 ### Restaurar o backup
 
@@ -324,8 +325,8 @@ uma carga completa da cópia local).
   gravados como vieram.
 - **Meliponário:** o da conta é mantido; sem ele, entra o do backup.
 - **Fotos** não entram (os arquivos não estão no JSON); o resumo diz quantas.
-  As imagens podem ser baixadas da conta antiga em `GET /exportacao/fotos`, mas
-  ainda não há como importá-las.
+  As imagens vêm à parte: baixe o zip da conta antiga em `GET /exportacao/fotos`
+  e, depois de restaurar o backup, importe-o (ver "Restaurar as fotos").
 - Alertas resolvidos e preferências não estão no backup. E-mail, nome e senha da
   conta nunca mudam.
 
@@ -344,6 +345,79 @@ Resposta (resumo):
 
 `meliponario` = `importado`, `mantido` (a conta já tinha) ou `ausente` (nem a
 conta nem o backup tinham).
+
+### Restaurar as fotos
+
+`POST /exportacao/fotos/importar` (multipart/form-data, campo `arquivo`) recebe o
+zip de `GET /exportacao/fotos` e liga cada imagem ao registro da conta
+autenticada. Uso típico: restaurar o backup numa conta nova e, em seguida, o zip
+de fotos da conta antiga. Na tela: *Configurações → Exportar e restaurar dados →
+Restaurar fotos (zip)* (só online).
+
+- **Só em conta sem fotos.** Senão, 409 *"A conta já tem fotos: restaurar só é
+  possível numa conta sem fotos."*, sem receber o zip; a conferência se repete
+  dentro da transação.
+- **Formato aceito:** o zip do Corbicula ou o mesmo conteúdo recompactado por
+  outro programa (entradas *store* ou *deflate*), desde que traga o `fotos.json`
+  (na raiz ou numa pasta só, se o conteúdo foi compactado dentro de uma pasta;
+  os caminhos do índice são relativos a ela). Até 4 GB (acima, 413). Não são
+  aceitos ZIP64, zip em partes, zip com senha nem outros métodos de compressão
+  (400 com a mensagem). Arquivo que não é zip ou está corrompido: 400 *"O arquivo
+  não é um zip válido (ou está corrompido)."*. Zip sem o `fotos.json`, ou com
+  índice inválido (outro `recurso`, foto sem `colonia.codigo`, foto com
+  avaliação e colheita ao mesmo tempo, parâmetro sem avaliação): 400 *"O arquivo
+  não é um zip de fotos do Corbicula."*. Nesses casos nada é gravado.
+- **Casamento pelos dados do registro**, nunca pelos ids antigos (a conta
+  restaurada tem ids novos), e só entre os registros da conta:
+
+  | Foto de | Casada por |
+  |---------|-----------|
+  | colônia | `colonia.codigo` |
+  | avaliação | colônia + `avaliacao.dataAvaliacao` exata (ao milissegundo) |
+  | parâmetro avaliado | a avaliação acima + `parametro.nome` sem diferenciar maiúsculas/acentos (a regra da restauração do backup) |
+  | colheita | colônia + `colheita.dataColheita` exata + `colheita.tipoProduto` |
+
+- **As que casam entram; as outras ficam de fora** e voltam em `ignoradas` com o
+  motivo. Nenhum registro é recriado. Motivos: `Colônia não encontrada`,
+  `Avaliação não encontrada`, `Parâmetro não encontrado`, `Colheita não
+  encontrada`, `Mais de um registro igual` (duas avaliações da colônia na mesma
+  data, duas colheitas iguais...), `Arquivo ausente no zip`, `Tipo de arquivo
+  inválido (aceitos: JPEG, PNG e WebP)`, `Arquivo maior que 5 MB` e `Arquivo
+  corrompido no zip` (CRC ou tamanho não conferem).
+- **Cada imagem:** lida uma por vez, com teto de 5 MB descomprimida (o mesmo de
+  `POST /fotos`) e CRC conferido; o tipo (JPEG, PNG ou WebP) vem dos bytes
+  iniciais, não da extensão do nome (uma imagem PNG salva como `.jpg` volta como
+  `.png`). Id e nome do arquivo novos, gerados no servidor. `legenda` e
+  `createdAt` vêm do índice (valores registrados, como no backup); `tamanhoKb` é
+  recalculado. A foto de um parâmetro também é ligada à avaliação e à colônia.
+- **Tudo ou nada na gravação:** os arquivos são gravados antes, e as linhas numa
+  transação só; se ela falhar, os arquivos gravados são apagados. O zip enviado
+  fica num arquivo temporário sob `UPLOADS_DIR/tmp` (nunca inteiro na memória;
+  essa pasta não é servida em `/uploads/`) e é apagado ao fim, com sucesso ou
+  erro. Um temporário de importação interrompida (o servidor parou no meio) com
+  mais de 24 h é apagado na próxima importação.
+- O arquivo tem de vir no campo `arquivo`; em outro campo, 400. O `fotos.json`
+  pode ter BOM (gravado por um editor de texto). Um extra ZIP64 numa entrada
+  pequena (valores reais nos campos de 32 bits) é ignorado; só é ZIP64 (400)
+  quando o zip precisa dele de fato.
+
+Resposta:
+
+```json
+{
+  "importadas": 5,
+  "ignoradas": [{ "arquivo": "COL-001/2026-04-01_avaliacao.jpg", "motivo": "Avaliação não encontrada" }],
+  "ausentesNaExportacao": 1
+}
+```
+
+`ausentesNaExportacao` = tamanho da lista `ausentes` do índice: fotos cujo
+arquivo já não estava no servidor quando o zip foi exportado. Não estão no zip e
+não voltam (0 quando o índice não tem a lista).
+
+*Limite:* uma avaliação ou colheita editada depois do backup (outra data ou
+produto), ou um parâmetro renomeado (além de maiúsculas e acentos), não casa e fica de fora: o casamento é
+exato, para nunca ligar uma foto ao registro errado.
 
 ### parâmetros (JSON reimportável)
 

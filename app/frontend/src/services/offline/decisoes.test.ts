@@ -23,6 +23,7 @@ const banco = await import("./banco");
 const { escritas } = await import("./escrita");
 const { anexarFoto } = await import("./fotos");
 const decisoes = await import("./decisoes");
+const { paradaPorFalhaDoServidor } = await import("./fila");
 const { cancelarNovaTentativa, sincronizar } = await import("./sincronizacao");
 
 const conexao = { online: true };
@@ -290,6 +291,75 @@ describe("decisões", () => {
     }));
     await sincronizar("substituir-falhas");
     expect((await banco.lerFila(db))[0]).toMatchObject({ id: editada!.id, estado: "pendente", falhasServidor: 1 });
+  });
+
+  it("tentar de novo depois das 5 falhas do servidor: volta a pendente, com a contagem zerada, e é enviada", async () => {
+    const db = await entrarCarregado("tentar-de-novo");
+    conexao.online = false;
+    const nova = await escritas.criarColonia({ dataEntrada: "2026-11-10T12:00:00.000Z", origem: "captura", tipoCaixa: "inpa" } as never);
+    const [pendente] = await banco.lerFila(db);
+    const parada = { ...pendente!, estado: "erro" as const, tentativas: 5, falhasServidor: 5, falhaServidorEm: "2026-11-10T12:00:00.000Z", ultimoErro: "O servidor falhou 5 vezes" };
+    await banco.atualizarFila(db, { remover: [], atualizar: [parada] });
+    const [p] = await decisoes.listarPendencias();
+
+    // Offline: fica pendente no mesmo lugar e pede o Background Sync.
+    await decisoes.tentarDeNovo(p!.op.id);
+    const [devolvida] = await banco.lerFila(db);
+    expect(devolvida).toMatchObject({ id: parada.id, ordem: parada.ordem, entidadeId: nova.id, estado: "pendente", dados: parada.dados, tentativas: 5 });
+    expect(devolvida).not.toHaveProperty("falhasServidor");
+    expect(devolvida).not.toHaveProperty("falhaServidorEm");
+    expect(devolvida).not.toHaveProperty("ultimoErro");
+    expect(await decisoes.listarPendencias()).toEqual([]);
+    expect(segundoPlano.pedirSincronizacaoEmSegundoPlano).toHaveBeenCalled();
+
+    // Ciclo novo: mais uma falha do servidor conta como a 1ª e não para.
+    conexao.online = true;
+    apis.syncApi.enviar.mockImplementation(async (ops: OperacaoSync[]) => ({
+      servidorEm: "x",
+      processadas: ops.length,
+      aplicadas: 0,
+      duplicadas: 0,
+      conflitos: 0,
+      erros: ops.length,
+      resultados: ops.map((o) => ({ id: o.id, entidadeId: o.entidadeId, status: "erro", erro: "Erro interno ao aplicar a operação", retentavel: true })),
+    }));
+    await sincronizar("tentar-de-novo");
+    expect((await banco.lerFila(db))[0]).toMatchObject({ id: parada.id, estado: "pendente", falhasServidor: 1 });
+
+    // Com o servidor de volta, a mesma operação é enviada e sai da fila.
+    apis.syncApi.enviar.mockClear();
+    servidor(() => "aplicado");
+    await sincronizar("tentar-de-novo");
+    expect(apis.syncApi.enviar).toHaveBeenCalledWith([expect.objectContaining({ id: parada.id })]);
+    expect(await banco.lerFila(db)).toEqual([]);
+  });
+
+  it("tentar de novo só vale para as falhas do servidor: recusa e conflito são recusados", async () => {
+    const db = await entrarCarregado("tentar-recusa");
+    await pararComo("tentar-recusa", () => escritas.atualizarColonia(C1, { observacoes: "x" }), "erro", undefined, "Recusada");
+    const [p] = await decisoes.listarPendencias();
+    // Recusa com falhas anteriores do servidor, abaixo do limite: continua só editar ou descartar.
+    await banco.atualizarFila(db, { remover: [], atualizar: [{ ...p!.op, falhasServidor: 3 }] });
+    expect(paradaPorFalhaDoServidor({ ...p!.op, falhasServidor: 3 })).toBe(false);
+    await expect(decisoes.tentarDeNovo(p!.op.id)).rejects.toMatchObject({ status: 409 });
+    expect(await banco.lerFila(db)).toEqual([expect.objectContaining({ id: p!.op.id, estado: "erro", ultimoErro: "Recusada" })]);
+    expect(paradaPorFalhaDoServidor({ ...p!.op, estado: "conflito", falhasServidor: 5 })).toBe(false);
+    expect(paradaPorFalhaDoServidor({ ...p!.op, falhasServidor: 5 })).toBe(true);
+    await expect(decisoes.tentarDeNovo("nao-existe")).rejects.toMatchObject({ status: 404, message: "Esta pendência já foi resolvida." });
+  });
+
+  it("tentar de novo: a edição de avaliação fora do prazo de 7 dias não é reenviada (o servidor recusaria)", () => {
+    const parada = {
+      id: "o", tipo: "avaliacao", operacao: "update", entidadeId: "a1", criadoEm: "", ordem: 1, estado: "erro", tentativas: 5, relacionadas: [], dados: {},
+      falhasServidor: 5,
+    } as unknown as OperacaoFila;
+    const agora = new Date("2026-12-14T12:00:00.000Z");
+    expect(decisoes.reenvioPossivel(parada, "2026-12-10T12:00:00.000Z", agora)).toBe(true);
+    expect(decisoes.reenvioPossivel(parada, "2026-12-01T12:00:00.000Z", agora)).toBe(false);
+    // Criar e excluir não têm prazo no servidor.
+    expect(decisoes.reenvioPossivel({ ...parada, operacao: "create" }, "2026-12-01T12:00:00.000Z", agora)).toBe(true);
+    expect(decisoes.reenvioPossivel({ ...parada, operacao: "delete" }, "2026-12-01T12:00:00.000Z", agora)).toBe(true);
+    expect(decisoes.reenvioPossivel({ ...parada, tipo: "colonia" }, "2026-12-01T12:00:00.000Z", agora)).toBe(true);
   });
 
   it("editar manualmente um conflito: update sobre a versão do servidor", async () => {

@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { descartarPendencia, listarPendencias, manterAparelho, manterServidor, type Pendencia } from "../../services/offline/decisoes";
+import { descartarPendencia, listarPendencias, manterAparelho, manterServidor, tentarDeNovo, type Pendencia } from "../../services/offline/decisoes";
 import type { OperacaoFila } from "../../services/offline/tipos";
 import { formatarValorCampo, rotuloCampo } from "../../utils/pendencias";
 import { listarFila } from "../../services/offline/decisoes";
@@ -19,6 +19,7 @@ vi.mock("../../services/offline/decisoes", () => ({
   manterServidor: vi.fn(async () => undefined),
   manterAparelho: vi.fn(async () => undefined),
   descartarPendencia: vi.fn(async () => undefined),
+  tentarDeNovo: vi.fn(async () => undefined),
 }));
 vi.mock("../../services/offline/banco", () => ({ indexedDbDisponivel: () => false, abrirBanco: vi.fn(), lerMeta: vi.fn() }));
 vi.mock("../../services/offline/sincronizacao", () => ({ sincronizar: vi.fn(async () => ({})) }));
@@ -51,6 +52,7 @@ const pendencia = (parcial: Partial<Pendencia> = {}): Pendencia => ({
   rotaDetalhe: "/app/colonias/c1",
   seguintes: 0,
   dependentes: { operacoes: 0, fotos: 0 },
+  podeTentarDeNovo: false,
   ...parcial,
 });
 
@@ -112,6 +114,68 @@ describe("Sincronização: pendências", () => {
     fireEvent.click(screen.getByRole("button", { name: "Descartar" }));
     expect(confirmar).toHaveBeenCalledWith(expect.stringMatching(/1 outra mudança ligada a ela e 2 fotos guardadas/));
     await waitFor(() => expect(descartarPendencia).toHaveBeenCalledWith("op1"));
+  });
+
+  it("recusa comum (mesmo com falhas anteriores do servidor): sem 'Tentar de novo'", async () => {
+    vi.mocked(listarPendencias).mockResolvedValue([
+      pendencia({ op: op({ estado: "erro", operacao: "delete", falhasServidor: 3, ultimoErro: "Registro não encontrado" }), rotaEdicao: null }),
+    ]);
+    renderizar();
+    expect(await screen.findByText("Registro não encontrado")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Tentar de novo" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Descartar" })).toBeInTheDocument();
+  });
+
+  it("parada pelas falhas do servidor: tentar de novo (sem confirmação), além de editar e descartar", async () => {
+    vi.mocked(listarPendencias).mockResolvedValue([
+      pendencia({
+        op: op({ estado: "erro", falhasServidor: 5, ultimoErro: "O servidor falhou 5 vezes ao aplicar esta mudança (erro interno do servidor)." }),
+        podeTentarDeNovo: true,
+      }),
+    ]);
+    renderizar();
+    expect(await screen.findByText("Falha do servidor")).toBeInTheDocument();
+    expect(screen.getByText(/Se o servidor falhar mais 5 vezes, ela para aqui outra vez/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Editar manualmente" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Descartar" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Tentar de novo" }));
+    await waitFor(() => expect(tentarDeNovo).toHaveBeenCalledWith("op1"));
+    expect(confirmar).not.toHaveBeenCalled();
+  });
+
+  it("exclusão parada pelas falhas do servidor: tentar de novo ou descartar (antes, só descartar)", async () => {
+    vi.mocked(listarPendencias).mockResolvedValue([
+      pendencia({ op: op({ operacao: "delete", estado: "erro", falhasServidor: 5, ultimoErro: "O servidor falhou 5 vezes" }), rotaEdicao: null, podeTentarDeNovo: true }),
+    ]);
+    renderizar();
+    fireEvent.click(await screen.findByRole("button", { name: "Tentar de novo" }));
+    await waitFor(() => expect(tentarDeNovo).toHaveBeenCalledWith("op1"));
+    expect(screen.getByRole("button", { name: "Descartar" })).toBeInTheDocument();
+  });
+
+  it("criação de avaliação parada pelas falhas do servidor fora do prazo de edição: tentar de novo ou descartar", async () => {
+    vi.mocked(listarPendencias).mockResolvedValue([
+      pendencia({
+        op: op({ tipo: "avaliacao", operacao: "create", estado: "erro", falhasServidor: 5, ultimoErro: "O servidor falhou 5 vezes" }),
+        rotaEdicao: null,
+        podeTentarDeNovo: true,
+      }),
+    ]);
+    renderizar();
+    expect(await screen.findByText(/não pode mais ser editada \(prazo de 7 dias\); tente de novo ou descarte\./)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Tentar de novo" })).toBeInTheDocument();
+  });
+
+  it("edição de avaliação parada pelas falhas do servidor fora do prazo: o servidor recusaria, resta descartar", async () => {
+    vi.mocked(listarPendencias).mockResolvedValue([
+      pendencia({ op: op({ tipo: "avaliacao", estado: "erro", falhasServidor: 5, ultimoErro: "O servidor falhou 5 vezes" }), rotaEdicao: null }),
+    ]);
+    renderizar();
+    expect(await screen.findByText("Falha do servidor")).toBeInTheDocument();
+    expect(screen.getByText(/não pode mais ser editada \(prazo de 7 dias\); resta descartá-la\./)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Tentar de novo" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Se o problema do servidor já foi resolvido/)).not.toBeInTheDocument();
   });
 
   it("cancelar a confirmação não decide nada", async () => {

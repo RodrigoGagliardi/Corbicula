@@ -32,7 +32,7 @@ Legenda: ✅ pronta · ◐ parcial · 🚧 rota com página "em construção"
 | 31 | Perfil do Usuário | ◐ nome, e-mail, senha e exclusão da conta; sem foto, tipo de meliponicultor nem bio (o schema não tem esses campos) |
 | 32 | Dados do Meliponário | ✅ |
 | 33 | Preferências | ◐ tema e frequência de inspeção; sem idioma, unidades, formato de data e notificações |
-| 34 | Exportar e restaurar dados | ◐ exportação CSV/JSON, backup completo, restauração do backup (13/12/2026) e fotos em zip (14/12/2026); sem Excel e PDF nem importar o zip de fotos |
+| 34 | Exportar e restaurar dados | ◐ exportação CSV/JSON, backup completo, restauração do backup (13/12/2026), fotos em zip e a restauração delas (14/12/2026); sem Excel e PDF |
 | 35 | Sincronização Offline | ✅ (12/11/2026; demonstração em `docs/demonstracao-offline.md`) |
 
 ```
@@ -1243,6 +1243,7 @@ MAND-005
 
 **Importar:**
 - Restaurar backup
+- Restaurar fotos (zip)
 - Importar parâmetros (templates)
 
 **Excluir:**
@@ -1268,9 +1269,16 @@ MAND-005
 >   do aparelho são conferidas de novo no banco local. Sem resposta do servidor (prazo de 300 s ou conexão
 >   caída), a tela avisa que o backup pode já ter sido restaurado e oferece baixar a cópia local para
 >   conferir. Regras em `docs/exportacao.md`.
+> - **Restaurar fotos (zip) (14/12/2026):** no mesmo cartão, abaixo do backup. Escolha do `.zip`
+>   (acima de 4 GB é recusado já na escolha) → nome e tamanho → "Restaurar fotos" → quantas entraram e
+>   a lista das que ficaram de fora (arquivo e motivo: registro não encontrado, mais de um registro igual,
+>   arquivo ausente, tipo ou tamanho inválido, corrompido), e quantas já faltavam quando o zip foi
+>   exportado. Desabilitado sem conexão. Só numa conta sem
+>   fotos (409 do servidor, mensagem na tela). Sem resposta do servidor (prazo de 30 min ou conexão
+>   caída), avisa que as fotos podem já ter sido restauradas. As fotos não vão para a cópia offline (como
+>   as demais fotos já enviadas). Regras de casamento em `docs/exportacao.md`.
 > - **Importar parâmetros:** na tela 18 (Templates de Parâmetros).
-> - Não feito: importar o zip de fotos numa conta restaurada, Excel, PDF; apagar todos os dados é a
->   exclusão da conta (tela 31).
+> - Não feito: Excel, PDF; apagar todos os dados é a exclusão da conta (tela 31).
 
 ---
 
@@ -1293,6 +1301,13 @@ MAND-005
 > - **Pendências de decisão:** conflito no mesmo campo (as duas versões lado a lado; manter a do servidor,
 >   manter a deste aparelho ou editar manualmente) e mudança recusada pelo servidor (editar manualmente ou
 >   descartar, com o que sai junto). Conflitos em campos diferentes se juntam sozinhos e não aparecem aqui.
+> - **"Tentar de novo"** (14/12/2026): só na mudança parada pelas 5 falhas inesperadas do servidor (selo "Falha do
+>   servidor", não "Recusada pelo servidor"), além de editar e descartar; vale também para exclusões, que antes só
+>   podiam ser descartadas. Sem confirmação: a mudança volta para a fila no mesmo lugar, com a contagem de falhas
+>   zerada, e o app sincroniza (sem conexão, ela sobe quando a conexão voltar). A contagem recomeça como da primeira
+>   vez (no máximo uma falha por degrau da espera crescente); na 5ª ela para de novo com o mesmo aviso. Recusas comuns,
+>   conflitos e a edição de uma avaliação que passou do prazo de 7 dias não têm essa ação, porque o servidor recusaria o
+>   reenvio (o prazo só vale para editar: criar e excluir uma avaliação podem ser tentados de novo).
 > - **"Editar manualmente"** (08/12/2026) abre o formulário de colônia, avaliação ou colheita com `?pendencia=`.
 >   A nota do topo ("Você está resolvendo uma pendência…") traz, num conflito, a mesma tabela desta tela
 >   (Campo / Neste aparelho / No servidor, mesmos rótulos e valores legíveis) só com os campos em conflito, e,

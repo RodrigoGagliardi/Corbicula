@@ -63,6 +63,21 @@ describe("exportacaoApi.restaurarBackup", () => {
   });
 });
 
+describe("exportacaoApi.restaurarFotos", () => {
+  it("envia o zip em multipart (campo `arquivo`) para POST /exportacao/fotos/importar", async () => {
+    const zip = new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], { type: "application/zip" });
+    await exportacaoApi.restaurarFotos(zip, "corbicula_fotos.zip");
+    expect(urlPedida()).toBe(`${API_URL}/exportacao/fotos/importar`);
+    const init = fetchMock.mock.calls[0]![1]!;
+    expect(init.method).toBe("POST");
+    expect((init.headers as Record<string, string>)["Content-Type"]).toBeUndefined(); // o navegador põe o boundary
+    const form = init.body as FormData;
+    const arquivo = form.get("arquivo") as File;
+    expect(arquivo.name).toBe("corbicula_fotos.zip");
+    expect(new Uint8Array(await arquivo.arrayBuffer())).toEqual(new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
+  });
+});
+
 describe("exportacaoApi.fotos", () => {
   it("baixa GET /exportacao/fotos autenticado e salva com o nome enviado pelo servidor", async () => {
     const zip = new Uint8Array([0x50, 0x4b, 0x05, 0x06, ...new Array<number>(18).fill(0)]);

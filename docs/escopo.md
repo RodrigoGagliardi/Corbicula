@@ -419,9 +419,10 @@ Classificação:
 **Opções:**
 - Exportar todas as colônias
 - Exportar avaliações (período específico)
-- Exportar fotos (zip): as imagens de todas as fotos da conta, uma pasta por colônia, com o índice `fotos.json` (14/12/2026; formato em `docs/exportacao.md`; importar o zip ainda não existe)
+- Exportar fotos (zip): as imagens de todas as fotos da conta, uma pasta por colônia, com o índice `fotos.json` (14/12/2026; formato em `docs/exportacao.md`)
 - Exportar backup completo
 - Restaurar o backup completo numa conta sem colônias, avaliações nem colheitas (13/12/2026; regras em `docs/exportacao.md`)
+- Restaurar as fotos a partir do zip numa conta sem fotos (14/12/2026): cada imagem volta ao registro pelos dados dele (código da colônia, data exata da avaliação ou colheita, nome do parâmetro, produto), nunca pelos ids antigos; as que não casam são listadas com o motivo (regras e limites em `docs/exportacao.md`)
 
 ---
 
@@ -454,7 +455,7 @@ Classificação:
 - Detecção de edições simultâneas (`baseUpdatedAt`)
 - Edições em campos diferentes são juntadas automaticamente; nunca há sobrescrita silenciosa
 - Mesmo campo alterado nos dois lados: o usuário escolhe entre a versão do servidor, a local ou editar manualmente
-- Falhas temporárias (rede, servidor) são retentadas sozinhas; mudança recusada pelo servidor vai para o usuário (editar manualmente ou descartar)
+- Falhas temporárias (rede, servidor) são retentadas sozinhas; mudança recusada pelo servidor vai para o usuário (editar manualmente ou descartar); a que para depois de 5 erros inesperados do servidor também pode ser tentada de novo (14/12/2026)
 
 **Incongruências:**
 - Antes de salvar, online ou offline, o app avisa e impede o que o servidor recusaria (genealogia, espécie já definida, janela de 7 dias), com a mesma mensagem do servidor
@@ -666,7 +667,7 @@ Status do score: verde / lima / âmbar / vermelho (semânticas, não mudam com o
 - ✅ Registro de colheitas (adiantado: entrou junto com o MVP)
 - ✅ Calendário de inspeções (mês com inspeções, colheitas, divisões e sugestões; frequência por colônia; sem agendamentos)
 - ✅ Sistema de alertas: central em `/app/alertas` (calculados das inspeções, resolver/reabrir, contador no menu); faltam avisos por e-mail/push
-- ◐ Exportação de dados: API completa (CSV/JSON, backup e restauração do backup, fotos em zip), tela de exportação e restauração nas Configurações e exportação filtrada nos históricos; falta importar o zip de fotos numa conta restaurada
+- ✅ Exportação de dados: API completa (CSV/JSON, backup e restauração do backup, fotos em zip e a restauração delas), tela de exportação e restauração nas Configurações e exportação filtrada nos históricos
 - ◐ Melhorias de UX (contínuo)
 
 ### **Fase 4: Machine Learning**
@@ -837,7 +838,7 @@ Escolhida por ser permissiva e incluir proteção de patentes — adequada a um 
 
 **Tecnologia:** Node.js + Python + React + PostgreSQL (UUID) + Docker
 
-**Status:** Em desenvolvimento. O backend do MVP está completo e testado; o frontend tem as telas do MVP, incluindo configurações e o modo offline (PWA); faltam fotos em zip e as análises (Fase 2)  
+**Status:** Em desenvolvimento. O backend do MVP está completo e testado; o frontend tem as telas do MVP, incluindo configurações e o modo offline (PWA); faltam as análises (Fase 2)  
 **Licença:** Apache 2.0
 
 ---

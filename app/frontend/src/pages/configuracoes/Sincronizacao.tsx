@@ -13,8 +13,10 @@ import {
   listarPendencias,
   manterAparelho,
   manterServidor,
+  tentarDeNovo,
   type Pendencia,
 } from "../../services/offline/decisoes";
+import { MAX_FALHAS_SERVIDOR, paradaPorFalhaDoServidor } from "../../services/offline/fila";
 import { baixarFoto, descartarFoto, listarFotosNoAparelho, tentarFotoDeNovo, type FotoNoAparelho } from "../../services/offline/fotos";
 import { sincronizar } from "../../services/offline/sincronizacao";
 import { useAuth } from "../../store/auth";
@@ -32,7 +34,7 @@ const plural = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um :
 
 function CartaoPendencia({ pendencia, ctx }: { pendencia: Pendencia; ctx: ContextoValores }) {
   const queryClient = useQueryClient();
-  const { op, rotulo, rotaEdicao, rotaDetalhe, seguintes, dependentes } = pendencia;
+  const { op, rotulo, rotaEdicao, rotaDetalhe, seguintes, dependentes, podeTentarDeNovo } = pendencia;
   // Relê tudo também numa falha (ex.: pendência já resolvida em outra aba).
   const decidir = useMutation({
     mutationFn: ({ acao }: { nome: string; acao: () => Promise<void> }) => acao(),
@@ -40,6 +42,8 @@ function CartaoPendencia({ pendencia, ctx }: { pendencia: Pendencia; ctx: Contex
   });
   const girando = (nome: string) => decidir.isPending && decidir.variables?.nome === nome;
   const conflito = op.estado === "conflito";
+  const falhaDoServidor = paradaPorFalhaDoServidor(op);
+  const retentavel = falhaDoServidor && podeTentarDeNovo;
 
   const confirmarServidor = () => {
     const extra = seguintes > 0 ? `\n\n${plural(seguintes, "outra edição", "outras edições")} deste registro feitas no aparelho também serão descartadas.` : "";
@@ -72,7 +76,7 @@ function CartaoPendencia({ pendencia, ctx }: { pendencia: Pendencia; ctx: Contex
           )}
         </h3>
         <Selo className={conflito ? "bg-muted text-foreground" : "bg-destructive/10 text-destructive"}>
-          {conflito ? "Conflito" : "Recusada pelo servidor"}
+          {conflito ? "Conflito" : falhaDoServidor ? "Falha do servidor" : "Recusada pelo servidor"}
         </Selo>
       </div>
 
@@ -80,6 +84,12 @@ function CartaoPendencia({ pendencia, ctx }: { pendencia: Pendencia; ctx: Contex
         <TabelaConflitos conflitos={op.conflitos} ctx={ctx} />
       ) : (
         <p className="text-sm text-foreground">{op.ultimoErro ?? "O servidor não aceitou esta mudança."}</p>
+      )}
+      {retentavel && (
+        <p className="text-sm text-muted-foreground">
+          Se o problema do servidor já foi resolvido, tente de novo: a mudança volta para a fila e o app continua tentando
+          sozinho. Se o servidor falhar mais {MAX_FALHAS_SERVIDOR} vezes, ela para aqui outra vez.
+        </p>
       )}
 
       <div className="flex flex-wrap gap-2">
@@ -100,7 +110,20 @@ function CartaoPendencia({ pendencia, ctx }: { pendencia: Pendencia; ctx: Contex
           </>
         )}
         {!rotaEdicao && !conflito && op.operacao !== "delete" && (
-          <p className="w-full text-xs text-muted-foreground">Esta mudança não pode mais ser editada (prazo de 7 dias); resta descartá-la.</p>
+          <p className="w-full text-xs text-muted-foreground">
+            Esta mudança não pode mais ser editada (prazo de 7 dias); {retentavel ? "tente de novo ou descarte." : "resta descartá-la."}
+          </p>
+        )}
+        {retentavel && (
+          <Botao
+            tamanho="sm"
+            variante="secundario"
+            carregando={girando("tentar")}
+            disabled={decidir.isPending}
+            onClick={() => decidir.mutate({ nome: "tentar", acao: () => tentarDeNovo(op.id) })}
+          >
+            <RefreshCw className="size-4" aria-hidden /> Tentar de novo
+          </Botao>
         )}
         {rotaEdicao && (
           <LinkBotao to={rotaEdicao} tamanho="sm" variante="primario">

@@ -1,12 +1,17 @@
-import { randomUUID } from "node:crypto";
-import { unlink } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { FastifyInstance } from "fastify/types/instance";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "../../src/config/database";
-import { LIMITES_ZIP } from "../../src/modules/exportacao/zip";
+import { LIMITES_ZIP, MSG_NAO_E_ZIP, MSG_ZIP64 } from "../../src/modules/exportacao/zip";
 import { env } from "../../src/shared/env";
 import { MSG_CONTA_COM_DADOS } from "../../src/modules/exportacao/exportacao.importar";
+import {
+  MOTIVOS_IGNORADA,
+  MSG_CONTA_COM_FOTOS,
+  MSG_NAO_E_ZIP_FOTOS,
+} from "../../src/modules/exportacao/exportacao.importarFotos";
 import { MSG_NAO_E_BACKUP } from "../../src/modules/exportacao/exportacao.types";
 import {
   COLUNAS_AVALIACOES,
@@ -21,8 +26,10 @@ import {
   criarColonia,
   criarParametros,
   formFoto,
+  formZip,
   idEspecie,
   lerZip,
+  montarZip,
   novoUsuario,
   PNG,
   type Cliente,
@@ -1097,5 +1104,408 @@ describe("exportação — fotos em zip", () => {
 
   it("exige login", async () => {
     expect((await cliente(app).get("/exportacao/fotos")).status).toBe(401);
+  });
+});
+
+// Bytes que começam como cada tipo aceito, com um final único (para comparar
+// as imagens restauradas com as enviadas).
+const imagem = {
+  jpeg: () => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(randomUUID())]),
+  png: () => Buffer.concat([PNG, Buffer.from(randomUUID())]),
+  webp: () => Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBP"), Buffer.from(randomUUID())]),
+};
+
+describe("restaurar fotos (zip)", () => {
+  let origem: Cliente;
+  let backup: Registro;
+  let zipOrigem: Buffer;
+  let indiceOrigem: Registro;
+  const A1 = "2026-03-15T10:00:00.000Z";
+  const A2 = "2026-04-01T09:00:00.000Z";
+  const COLHEITA = "2026-04-02T12:00:00.000Z";
+
+  const importarZip = (cli: Cliente, zip: Buffer) => cli.post("/exportacao/fotos/importar", formZip(zip));
+  const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+  const fotosDaConta = (userId: string) => prisma.foto.findMany({ where: { colonia: { userId } } });
+
+  // Conta nova com o backup da origem restaurado (ids novos).
+  async function contaRestaurada() {
+    const conta = await novoUsuario(app);
+    const res = await conta.api.post("/exportacao/backup/importar", backup);
+    expect(res.status).toBe(200);
+    return conta;
+  }
+
+  // As fotos da conta pelo zip exportado, sem ids: registro, legenda, envio e bytes.
+  async function fotosDescritas(cli: Cliente) {
+    const res = await cli.get("/exportacao/fotos");
+    expect(res.status).toBe(200);
+    const entradas = lerZip(res.bruto);
+    const indice = JSON.parse(entradas.find((e) => e.nome === "fotos.json")!.conteudo.toString("utf8"));
+    return indice.fotos
+      .map((f: Registro) => ({
+        colonia: f.colonia.codigo,
+        avaliacao: f.avaliacao?.dataAvaliacao ?? null,
+        parametro: f.parametro?.nome ?? null,
+        colheita: f.colheita ? `${f.colheita.dataColheita} ${f.colheita.tipoProduto}` : null,
+        legenda: f.legenda,
+        createdAt: f.createdAt,
+        tamanhoKb: f.tamanhoKb,
+        bytes: sha(entradas.find((e) => e.nome === f.arquivo)!.conteudo),
+      }))
+      .sort((x: Registro, y: Registro) => JSON.stringify(x).localeCompare(JSON.stringify(y)));
+  }
+
+  // Arquivo do zip da origem pela descrição do registro.
+  const arquivoDe = (filtro: (f: Registro) => boolean) => indiceOrigem.fotos.find(filtro)!.arquivo as string;
+
+  // Zip de fotos montado à mão: uma entrada por foto + o índice.
+  function zipDeFotos(fotos: { arquivo: string; conteudo?: Buffer; crc?: number; registro: Registro }[]) {
+    const indice = {
+      metadados: { fonte: "Corbicula", recurso: "fotos" },
+      fotos: fotos.map((f) => ({
+        arquivo: f.arquivo,
+        legenda: null,
+        createdAt: "2026-05-01T08:00:00.000Z",
+        avaliacao: null,
+        parametro: null,
+        colheita: null,
+        ...f.registro,
+      })),
+    };
+    return montarZip([
+      ...fotos.flatMap((f) => (f.conteudo ? [{ nome: f.arquivo, conteudo: f.conteudo, ...(f.crc !== undefined && { crc: f.crc }) }] : [])),
+      { nome: "fotos.json", conteudo: Buffer.from(JSON.stringify(indice)) },
+    ]);
+  }
+
+  beforeAll(async () => {
+    ({ api: origem } = await novoUsuario(app));
+    const fluxo = (await origem.post("/parametros", { nome: "Fluxo de entrada", criterioBom: "b", criterioMedio: "m", criterioRuim: "r" })).body;
+    const pop = (await origem.post("/parametros", { nome: "População", criterioBom: "b", criterioMedio: "m", criterioRuim: "r" })).body;
+    const c1 = await criarColonia(origem, { especieId: await idEspecie(origem, "TETRANGU") });
+    const c2 = await criarColonia(origem);
+    const a1 = (
+      await criarAvaliacao(
+        origem,
+        c1.id,
+        [
+          { parametroId: fluxo.id, classificacao: "bom" },
+          { parametroId: pop.id, classificacao: "medio" },
+        ],
+        { dataAvaliacao: A1 }
+      )
+    ).body;
+    const a2 = (await criarAvaliacao(origem, c2.id, [{ parametroId: fluxo.id, classificacao: "ruim" }], { dataAvaliacao: A2 })).body;
+    const prod = (
+      await origem.post("/producoes", { coloniaId: c1.id, dataColheita: COLHEITA, tipoProduto: "mel", quantidade: 200, unidade: "ml" })
+    ).body;
+    const avaliado = (id: string) => a1.parametros.find((p: Registro) => p.parametroId === id).id as string;
+
+    const enviar = async (campos: Record<string, string>, conteudo: Buffer, tipo: string) => {
+      const res = await origem.post("/fotos", formFoto(campos, { conteudo, tipo }));
+      if (res.status !== 201) throw new Error(`foto falhou: ${res.status} ${res.texto}`);
+    };
+    await enviar({ coloniaId: c1.id, legenda: "Entrada da caixa" }, imagem.jpeg(), "image/jpeg");
+    // PNG enviado como JPEG: no zip sai .jpg; na restauração o tipo vem dos bytes.
+    await enviar({ avaliacaoId: a1.id }, imagem.png(), "image/jpeg");
+    await enviar({ avaliacaoParametroId: avaliado(fluxo.id) }, imagem.webp(), "image/webp");
+    await enviar({ avaliacaoParametroId: avaliado(pop.id), legenda: "potes" }, imagem.jpeg(), "image/jpeg");
+    await enviar({ avaliacaoId: a2.id, legenda: "segunda" }, imagem.jpeg(), "image/jpeg");
+    await enviar({ producaoId: prod.id }, imagem.png(), "image/png");
+
+    backup = (await origem.get("/exportacao/backup")).body;
+    zipOrigem = (await origem.get("/exportacao/fotos")).bruto;
+    indiceOrigem = JSON.parse(lerZip(zipOrigem).find((e) => e.nome === "fotos.json")!.conteudo.toString("utf8"));
+    expect(indiceOrigem.fotos).toHaveLength(6);
+  });
+
+  it("ida e volta: backup restaurado + zip importado = as mesmas fotos nos mesmos registros, com ids e arquivos novos", async () => {
+    const destino = await contaRestaurada();
+    const res = await importarZip(destino.api, zipOrigem);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ importadas: 6, ignoradas: [], ausentesNaExportacao: 0 });
+
+    expect(await fotosDescritas(destino.api)).toEqual(await fotosDescritas(origem));
+
+    const idsOrigem = new Set(backup.fotos.map((f: Registro) => f.id));
+    const urlsOrigem = new Set(backup.fotos.map((f: Registro) => f.url));
+    const fotos = await fotosDaConta(destino.userId);
+    expect(fotos).toHaveLength(6);
+    for (const f of fotos) {
+      expect(idsOrigem.has(f.id)).toBe(false);
+      expect(urlsOrigem.has(f.url)).toBe(false);
+      expect(f.url).toMatch(/^\/uploads\/fotos\/[0-9a-f-]{36}\.(jpg|png|webp)$/);
+      // Servida pelo backend, com os mesmos bytes do registro.
+      const servida = await app.inject({ method: "GET", url: f.url });
+      expect(servida.statusCode).toBe(200);
+      expect(Math.ceil(servida.rawPayload.length / 1024)).toBe(f.tamanhoKb);
+    }
+    // Extensão pelo tipo real: o PNG que saiu como .jpg volta como .png.
+    expect(fotos.filter((f) => f.url.endsWith(".png"))).toHaveLength(2);
+    expect(fotos.filter((f) => f.url.endsWith(".webp"))).toHaveLength(1);
+    // Parâmetro avaliado → avaliação → colônia, como no POST /fotos.
+    expect(fotos.filter((f) => f.avaliacaoParametroId).every((f) => f.avaliacaoId && f.coloniaId)).toBe(true);
+
+    // De novo: a conta já tem fotos.
+    const outra = await importarZip(destino.api, zipOrigem);
+    expect(outra.status).toBe(409);
+    expect(outra.body.error).toBe(MSG_CONTA_COM_FOTOS);
+    expect(await fotosDaConta(destino.userId)).toHaveLength(6);
+  });
+
+  it("o mesmo conteúdo recompactado em deflate, dentro de uma pasta: mesmo resultado", async () => {
+    const pasta = "corbicula_fotos_2026-12-14/";
+    const recompactado = montarZip([
+      { nome: pasta, conteudo: Buffer.alloc(0), metodo: 0 },
+      ...lerZip(zipOrigem).map((e) => ({ nome: pasta + e.nome, conteudo: e.conteudo })),
+    ]);
+    const destino = await contaRestaurada();
+    const res = await importarZip(destino.api, recompactado);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ importadas: 6, ignoradas: [], ausentesNaExportacao: 0 });
+    expect(await fotosDescritas(destino.api)).toEqual(await fotosDescritas(origem));
+  });
+
+  it("parcial: importa as que casam e lista as outras com o motivo; parâmetro casa sem maiúsculas/acentos", async () => {
+    const destino = await contaRestaurada();
+    const daConta = { colonia: { userId: destino.userId } };
+    await prisma.avaliacao.deleteMany({ where: { ...daConta, dataAvaliacao: new Date(A2) } });
+    await prisma.parametro.updateMany({ where: { userId: destino.userId, nome: "Fluxo de entrada" }, data: { nome: "FLUXO DE ENTRADA" } });
+    await prisma.parametro.updateMany({ where: { userId: destino.userId, nome: "População" }, data: { nome: "Força da colônia" } });
+
+    const res = await importarZip(destino.api, zipOrigem);
+    expect(res.status).toBe(200);
+    expect(res.body.importadas).toBe(4);
+    expect(res.body.ignoradas).toEqual(
+      expect.arrayContaining([
+        { arquivo: arquivoDe((f) => f.avaliacao?.dataAvaliacao === A2), motivo: MOTIVOS_IGNORADA.avaliacao },
+        { arquivo: arquivoDe((f) => f.parametro?.nome === "População"), motivo: MOTIVOS_IGNORADA.parametro },
+      ])
+    );
+    expect(res.body.ignoradas).toHaveLength(2);
+    const fluxo = (await fotosDaConta(destino.userId)).filter((f) => f.avaliacaoParametroId);
+    expect(fluxo).toHaveLength(1); // a do "Fluxo de entrada", casada com "FLUXO DE ENTRADA"
+  });
+
+  it("ambíguo: duas colheitas iguais (colônia, data, produto) → a foto fica de fora", async () => {
+    const destino = await contaRestaurada();
+    const prod = await prisma.producao.findFirstOrThrow({ where: { colonia: { userId: destino.userId } , tipoProduto: "mel" } });
+    await destino.api.post("/producoes", { coloniaId: prod.coloniaId, dataColheita: COLHEITA, tipoProduto: "mel", quantidade: 50, unidade: "g" });
+
+    const res = await importarZip(destino.api, zipOrigem);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      importadas: 5,
+      ignoradas: [{ arquivo: arquivoDe((f) => f.colheita !== null), motivo: "Mais de um registro igual" }],
+      ausentesNaExportacao: 0,
+    });
+  });
+
+  it("outra avaliação da colônia em outra data e outra colheita no mesmo dia (outro produto): as fotos vão só para os registros originais", async () => {
+    const destino = await contaRestaurada();
+    const daConta = { colonia: { userId: destino.userId } };
+    const original = await prisma.avaliacao.findFirstOrThrow({ where: { ...daConta, dataAvaliacao: new Date(A1) } });
+    const mel = await prisma.producao.findFirstOrThrow({ where: { ...daConta, tipoProduto: "mel" } });
+    const [parametro] = (await destino.api.get("/parametros")).body as Registro[];
+    const nova = await criarAvaliacao(destino.api, original.coloniaId, [{ parametroId: parametro!.id, classificacao: "bom" }], {
+      dataAvaliacao: "2026-03-20T10:00:00.000Z",
+    });
+    expect(nova.status).toBe(201);
+    const polen = await destino.api.post("/producoes", { coloniaId: mel.coloniaId, dataColheita: COLHEITA, tipoProduto: "polen", quantidade: 10, unidade: "g" });
+    expect(polen.status).toBe(201);
+
+    const res = await importarZip(destino.api, zipOrigem);
+    expect(res.body).toEqual({ importadas: 6, ignoradas: [], ausentesNaExportacao: 0 });
+    const fotos = await fotosDaConta(destino.userId);
+    expect(fotos.filter((f) => f.avaliacaoId === nova.body.id)).toEqual([]);
+    expect(fotos.filter((f) => f.avaliacaoId === original.id)).toHaveLength(3); // a da avaliação + 2 de parâmetros
+    expect(fotos.filter((f) => f.producaoId === polen.body.id)).toEqual([]);
+    expect(fotos.filter((f) => f.producaoId === mel.id)).toHaveLength(1);
+  });
+
+  it("outra avaliação no mesmo instante de uma existente: as fotos dela ficam de fora (mais de um registro igual)", async () => {
+    const destino = await contaRestaurada();
+    const original = await prisma.avaliacao.findFirstOrThrow({ where: { colonia: { userId: destino.userId }, dataAvaliacao: new Date(A1) } });
+    const [parametro] = (await destino.api.get("/parametros")).body as Registro[];
+    const gemea = await criarAvaliacao(destino.api, original.coloniaId, [{ parametroId: parametro!.id, classificacao: "ruim" }], { dataAvaliacao: A1 });
+    expect(gemea.status).toBe(201);
+
+    const res = await importarZip(destino.api, zipOrigem);
+    expect(res.status).toBe(200);
+    const deA1 = indiceOrigem.fotos.filter((f: Registro) => f.avaliacao?.dataAvaliacao === A1).map((f: Registro) => f.arquivo as string);
+    expect(deA1).toHaveLength(3);
+    expect(res.body.importadas).toBe(3);
+    expect(res.body.ignoradas).toHaveLength(3);
+    expect(res.body.ignoradas).toEqual(expect.arrayContaining(deA1.map((arquivo: string) => ({ arquivo, motivo: "Mais de um registro igual" }))));
+    const fotos = await fotosDaConta(destino.userId);
+    expect(fotos.filter((f) => f.avaliacaoId === original.id || f.avaliacaoId === gemea.body.id)).toEqual([]);
+  });
+
+  it("registros de outra conta nunca casam; colheita apagada fica de fora", async () => {
+    // As colônias com estes códigos existem, mas na origem; esta conta não tem colônias.
+    expect(new Set(indiceOrigem.fotos.map((f: Registro) => f.colonia.codigo))).toEqual(new Set(["TETRANGU-001", "COL-001"]));
+    const vazia = await novoUsuario(app);
+    const res = await importarZip(vazia.api, zipOrigem);
+    expect(res.status).toBe(200);
+    expect(res.body.importadas).toBe(0);
+    expect(res.body.ignoradas).toHaveLength(6);
+    expect(res.body.ignoradas.every((i: Registro) => i.motivo === "Colônia não encontrada")).toBe(true);
+    expect(await fotosDaConta(vazia.userId)).toEqual([]);
+
+    const destino = await contaRestaurada();
+    await prisma.producao.deleteMany({ where: { colonia: { userId: destino.userId } } });
+    const parcial = await importarZip(destino.api, zipOrigem);
+    expect(parcial.body).toEqual({
+      importadas: 5,
+      ignoradas: [{ arquivo: arquivoDe((f) => f.colheita !== null), motivo: "Colheita não encontrada" }],
+      ausentesNaExportacao: 0,
+    });
+  });
+
+  it("conta que já tem fotos: 409 e nada gravado", async () => {
+    const destino = await contaRestaurada();
+    const colonia = await prisma.colonia.findFirstOrThrow({ where: { userId: destino.userId } });
+    expect((await destino.api.post("/fotos", formFoto({ coloniaId: colonia.id }))).status).toBe(201);
+
+    const res = await importarZip(destino.api, zipOrigem);
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: "A conta já tem fotos: restaurar só é possível numa conta sem fotos." });
+    expect(await fotosDaConta(destino.userId)).toHaveLength(1);
+  });
+
+  it("foto inválida: só ela fica de fora (tamanho, tipo, CRC, arquivo ausente); legenda e data de envio mantidas", async () => {
+    const conta = await novoUsuario(app);
+    const col = await criarColonia(conta.api);
+    const registro = { colonia: { codigo: col.codigo } };
+    const boa = imagem.jpeg();
+    const grande = Buffer.concat([imagem.jpeg(), Buffer.alloc(5 * 1024 * 1024)]);
+    const zip = zipDeFotos([
+      { arquivo: "COL/boa.jpg", conteudo: boa, registro: { ...registro, legenda: "fica", createdAt: "2025-01-02T03:04:05.000Z" } },
+      { arquivo: "COL/grande.jpg", conteudo: grande, registro },
+      { arquivo: "COL/texto.jpg", conteudo: Buffer.from("não sou imagem"), registro },
+      { arquivo: "COL/crc.jpg", conteudo: imagem.jpeg(), crc: 0x1234, registro },
+      { arquivo: "COL/sumida.jpg", registro },
+    ]);
+
+    const res = await importarZip(conta.api, zip);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      importadas: 1,
+      ignoradas: [
+        { arquivo: "COL/grande.jpg", motivo: "Arquivo maior que 5 MB" },
+        { arquivo: "COL/texto.jpg", motivo: "Tipo de arquivo inválido (aceitos: JPEG, PNG e WebP)" },
+        { arquivo: "COL/crc.jpg", motivo: "Arquivo corrompido no zip" },
+        { arquivo: "COL/sumida.jpg", motivo: "Arquivo ausente no zip" },
+      ],
+      ausentesNaExportacao: 0,
+    });
+    const [foto] = await fotosDaConta(conta.userId);
+    expect(foto).toMatchObject({
+      coloniaId: col.id,
+      avaliacaoId: null,
+      producaoId: null,
+      legenda: "fica",
+      createdAt: new Date("2025-01-02T03:04:05.000Z"),
+      tamanhoKb: Math.ceil(boa.length / 1024),
+    });
+    expect(foto!.url).toMatch(/\.jpg$/);
+    expect((await app.inject({ method: "GET", url: foto!.url })).rawPayload.equals(boa)).toBe(true);
+  });
+
+  it("sem índice ou índice inválido: 400 e nada gravado", async () => {
+    const conta = await novoUsuario(app);
+    const col = await criarColonia(conta.api);
+    const foto = { nome: "COL/a.jpg", conteudo: imagem.jpeg() };
+    const indice = (corpo: unknown) => ({ nome: "fotos.json", conteudo: Buffer.from(typeof corpo === "string" ? corpo : JSON.stringify(corpo)) });
+    const valido = { arquivo: "COL/a.jpg", colonia: { codigo: col.codigo }, avaliacao: null, parametro: null, colheita: null };
+
+    const zips = [
+      montarZip([foto]),
+      montarZip([foto, indice("{ não é json")]),
+      montarZip([foto, indice({ metadados: { fonte: "Corbicula", recurso: "backup" }, fotos: [valido] })]),
+      montarZip([foto, indice({ metadados: { fonte: "Corbicula", recurso: "fotos" }, fotos: [{ ...valido, colonia: null }] })]),
+      montarZip([foto, indice({ metadados: { fonte: "Corbicula", recurso: "fotos" }, fotos: [{ ...valido, parametro: { nome: "X" } }] })]),
+      // Dois índices em pastas diferentes: não dá para saber qual vale.
+      montarZip([foto, { ...indice({ metadados: { fonte: "Corbicula", recurso: "fotos" }, fotos: [] }), nome: "a/fotos.json" }, { ...indice({ metadados: { fonte: "Corbicula", recurso: "fotos" }, fotos: [] }), nome: "b/fotos.json" }]),
+    ];
+    for (const [i, zip] of zips.entries()) {
+      const res = await importarZip(conta.api, zip);
+      expect(res.status, `zip ${i}`).toBe(400);
+      expect(res.body.error, `zip ${i}`).toBe(MSG_NAO_E_ZIP_FOTOS);
+    }
+    expect(await fotosDaConta(conta.userId)).toEqual([]);
+  });
+
+  it("não é zip, zip corrompido ou ZIP64: 400 com mensagem; sem arquivo ou sem multipart: 400", async () => {
+    const conta = await novoUsuario(app);
+    const zipValido = montarZip([{ nome: "fotos.json", conteudo: Buffer.from("{}") }]);
+    const casos: [Buffer, string][] = [
+      [Buffer.from(JSON.stringify(backup)), MSG_NAO_E_ZIP],
+      [imagem.jpeg(), MSG_NAO_E_ZIP],
+      [zipValido.subarray(0, zipValido.length - 10), MSG_NAO_E_ZIP],
+      [montarZip([{ nome: "a.jpg", conteudo: imagem.jpeg() }], { localizadorZip64: true }), MSG_ZIP64],
+    ];
+    for (const [zip, mensagem] of casos) {
+      const res = await importarZip(conta.api, zip);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe(mensagem);
+    }
+    const semArquivo = await conta.api.post("/exportacao/fotos/importar", formFoto({ legenda: "x" }, null));
+    expect(semArquivo.status).toBe(400);
+    expect(semArquivo.body.error).toBe("Nenhum arquivo enviado (campo 'arquivo').");
+    const json = await conta.api.post("/exportacao/fotos/importar", { fotos: [] });
+    expect(json.status).toBe(400);
+    expect(json.body.error).toMatch(/multipart\/form-data/);
+  });
+
+  it("arquivo em outro campo que não `arquivo`: 400", async () => {
+    const conta = await novoUsuario(app);
+    const form = new FormData();
+    form.append("zip", new Blob([new Uint8Array(zipOrigem)], { type: "application/zip" }), "fotos.zip");
+    const res = await conta.api.post("/exportacao/fotos/importar", form);
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Nenhum arquivo enviado (campo 'arquivo').");
+    expect(await fotosDaConta(conta.userId)).toEqual([]);
+  });
+
+  it("índice salvo com BOM e com `ausentes`: importa e informa quantas já faltavam na exportação", async () => {
+    const conta = await novoUsuario(app);
+    const col = await criarColonia(conta.api);
+    const indice = {
+      metadados: { fonte: "Corbicula", recurso: "fotos" },
+      fotos: [{ arquivo: "COL/a.jpg", colonia: { codigo: col.codigo }, avaliacao: null, parametro: null, colheita: null }],
+      ausentes: [{ id: "x", url: "/uploads/fotos/x.jpg" }, { id: "y", url: "/uploads/fotos/y.jpg" }],
+    };
+    const zip = montarZip([
+      { nome: "COL/a.jpg", conteudo: imagem.jpeg() },
+      { nome: "fotos.json", conteudo: Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify(indice))]) },
+    ]);
+    const res = await importarZip(conta.api, zip);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ importadas: 1, ignoradas: [], ausentesNaExportacao: 2 });
+  });
+
+  it("a pasta tmp de UPLOADS_DIR (onde fica o zip recebido) nunca é servida", async () => {
+    const dir = path.join(env.UPLOADS_DIR, "tmp");
+    await mkdir(dir, { recursive: true });
+    const nome = `teste-${randomUUID()}.zip`;
+    await writeFile(path.join(dir, nome), "conteúdo do zip");
+    try {
+      for (const url of [`/uploads/tmp/${nome}`, `/uploads/%74mp/${nome}`]) {
+        const res = await app.inject({ method: "GET", url });
+        expect(res.statusCode, url).toBe(404);
+      }
+      for (const url of [`/uploads/TMP/${nome}`, `/uploads/fotos/../tmp/${nome}`, `/uploads/./tmp/${nome}`]) {
+        const res = await app.inject({ method: "GET", url });
+        expect(res.statusCode, url).not.toBe(200);
+      }
+    } finally {
+      await unlink(path.join(dir, nome)).catch(() => undefined);
+    }
+  });
+
+  it("exige login", async () => {
+    expect((await cliente(app).post("/exportacao/fotos/importar", formZip(zipOrigem))).status).toBe(401);
   });
 });
