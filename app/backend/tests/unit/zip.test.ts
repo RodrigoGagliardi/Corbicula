@@ -1,6 +1,24 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { cabeNoZip, conferirNome, gerarZip, LIMITES_ZIP, tamanhoDoZip, type ArquivoZip } from "../../src/modules/exportacao/zip";
-import { crc32Teste, lerZip } from "../helpers";
+import { randomUUID } from "node:crypto";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  abrirZip,
+  cabeNoZip,
+  conferirNome,
+  gerarZip,
+  LIMITES_ZIP,
+  MSG_NAO_E_ZIP,
+  MSG_ZIP64,
+  MSG_ZIP_CRIPTOGRAFADO,
+  MSG_ZIP_EM_PARTES,
+  MSG_ZIP_METODO,
+  tamanhoDoZip,
+  type ArquivoZip,
+  type LeituraEntrada,
+} from "../../src/modules/exportacao/zip";
+import { crc32Teste, lerZip, montarZip } from "../helpers";
 
 async function zipar(arquivos: Iterable<ArquivoZip> | AsyncIterable<ArquivoZip>): Promise<Buffer> {
   const partes: Buffer[] = [];
@@ -102,5 +120,136 @@ describe("zip em fluxo (STORE)", () => {
     await expect(zipar([arquivo("a", Buffer.alloc(80))])).rejects.toThrow(/limite do formato/);
     await expect(zipar([arquivo("a", Buffer.alloc(40))])).rejects.toThrow(/limite do formato/); // com o diretório central passa
     expect(lerZip(await zipar([arquivo("a", Buffer.alloc(0))]))).toHaveLength(1); // exatamente 100 bytes
+  });
+});
+
+describe("leitor de zip (arquivo no disco)", () => {
+  const pasta = path.join(os.tmpdir(), `corbicula-zip-teste-${randomUUID()}`);
+  beforeAll(() => mkdir(pasta, { recursive: true }));
+  afterAll(() => rm(pasta, { recursive: true, force: true }));
+
+  async function salvar(zip: Buffer): Promise<string> {
+    const caminho = path.join(pasta, `${randomUUID()}.zip`);
+    await writeFile(caminho, zip);
+    return caminho;
+  }
+
+  // Abre, lê todas as entradas (com o limite) e fecha.
+  async function lerTudo(zip: Buffer, limite = 10 * 1024 * 1024): Promise<Record<string, LeituraEntrada>> {
+    const aberto = await abrirZip(await salvar(zip));
+    try {
+      const lidas: Record<string, LeituraEntrada> = {};
+      for (const e of aberto.entradas) lidas[e.nome] = await aberto.ler(e, limite);
+      return lidas;
+    } finally {
+      await aberto.fechar();
+    }
+  }
+
+  const conteudo = (lida: LeituraEntrada | undefined) => {
+    if (!lida || "erro" in lida) throw new Error(`entrada não lida: ${JSON.stringify(lida)}`);
+    return lida.conteudo;
+  };
+
+  const binario = Buffer.from(Array.from({ length: 20_000 }, (_, i) => (i * 7919) % 256));
+
+  it("ida e volta com o escritor (STORE)", async () => {
+    const lidas = await lerTudo(await zipar([arquivo("TETRANGU-001/a.jpg", binario), arquivo("fotos.json", '{"x":1}')]));
+    expect(Object.keys(lidas)).toEqual(["TETRANGU-001/a.jpg", "fotos.json"]);
+    expect(conteudo(lidas["TETRANGU-001/a.jpg"]).equals(binario)).toBe(true);
+    expect(conteudo(lidas["fotos.json"]).toString()).toBe('{"x":1}');
+  });
+
+  it("zip recompactado em deflate, com pastas e comentário: conteúdo intacto, pastas puladas", async () => {
+    const texto = Buffer.from("abc".repeat(5000));
+    const zip = montarZip(
+      [
+        { nome: "corbicula_fotos/", conteudo: Buffer.alloc(0), metodo: 0 },
+        { nome: "corbicula_fotos/a.jpg", conteudo: binario },
+        { nome: "corbicula_fotos/b.txt", conteudo: texto },
+        { nome: "pasta\\c.png", conteudo: Buffer.from("c"), flags: 0 }, // barra invertida, nome sem UTF-8
+      ],
+      { comentario: "feito por outro programa" }
+    );
+    const lidas = await lerTudo(zip);
+    expect(Object.keys(lidas)).toEqual(["corbicula_fotos/a.jpg", "corbicula_fotos/b.txt", "pasta/c.png"]);
+    expect(conteudo(lidas["corbicula_fotos/a.jpg"]).equals(binario)).toBe(true);
+    expect(conteudo(lidas["corbicula_fotos/b.txt"]).equals(texto)).toBe(true);
+  });
+
+  it("teto por entrada: acima do limite descomprimido é `grande`, inclusive quando o tamanho declarado mente", async () => {
+    const zeros = Buffer.alloc(200_000); // comprime para quase nada
+    const lidas = await lerTudo(
+      montarZip([
+        { nome: "store.bin", conteudo: Buffer.alloc(1001), metodo: 0 },
+        { nome: "deflate.bin", conteudo: zeros },
+        { nome: "bomba.bin", conteudo: zeros, tamanhoDeclarado: 10 },
+        { nome: "cabe.bin", conteudo: Buffer.alloc(1000, 1) },
+      ]),
+      1000
+    );
+    expect(lidas["store.bin"]).toEqual({ erro: "grande" });
+    expect(lidas["deflate.bin"]).toEqual({ erro: "grande" });
+    expect(lidas["bomba.bin"]).toEqual({ erro: "grande" });
+    expect(conteudo(lidas["cabe.bin"])).toHaveLength(1000);
+  });
+
+  it("CRC errado, tamanho errado ou deflate inválido: `corrompida` (só a entrada)", async () => {
+    const lidas = await lerTudo(
+      montarZip([
+        { nome: "crc.jpg", conteudo: binario, crc: 0x1234 },
+        { nome: "crc-store.jpg", conteudo: binario, metodo: 0, crc: 0x1234 },
+        { nome: "tamanho.jpg", conteudo: binario, tamanhoDeclarado: binario.length - 1 },
+        { nome: "boa.jpg", conteudo: binario },
+      ])
+    );
+    expect(lidas["crc.jpg"]).toEqual({ erro: "corrompida" });
+    expect(lidas["crc-store.jpg"]).toEqual({ erro: "corrompida" });
+    expect(lidas["tamanho.jpg"]).toEqual({ erro: "corrompida" });
+    expect(conteudo(lidas["boa.jpg"]).equals(binario)).toBe(true);
+
+    // Dados que não são deflate (STORE declarado como deflate).
+    const falso = montarZip([{ nome: "x.bin", conteudo: Buffer.from([0xff, 0xff, 0xff, 0xff]), metodo: 0 }]);
+    falso.writeUInt16LE(8, 8); // local
+    falso.writeUInt16LE(8, 30 + 5 + 4 + 10); // central (após local + nome + dados)
+    expect((await lerTudo(falso))["x.bin"]).toEqual({ erro: "corrompida" });
+  });
+
+  it("recusa o que não é zip, zip cortado e zip vazio de bytes", async () => {
+    for (const bytes of [Buffer.alloc(0), Buffer.from("não sou zip"), Buffer.from('{"metadados":{}}'), Buffer.alloc(5000, 7)]) {
+      await expect(abrirZip(await salvar(bytes))).rejects.toThrow(MSG_NAO_E_ZIP);
+    }
+    const zip = await zipar([arquivo("a.jpg", binario)]);
+    await expect(abrirZip(await salvar(zip.subarray(0, zip.length - 30)))).rejects.toThrow(MSG_NAO_E_ZIP);
+    // Diretório central apontando para fora do arquivo.
+    const torto = Buffer.from(zip);
+    torto.writeUInt32LE(zip.length, zip.length - 6);
+    await expect(abrirZip(await salvar(torto))).rejects.toThrow(MSG_NAO_E_ZIP);
+  });
+
+  it("entrada pequena com o extra ZIP64 (0x0001) e os valores reais nos campos de 32 bits: lida normalmente", async () => {
+    const extra64 = Buffer.alloc(20);
+    extra64.writeUInt16LE(0x0001, 0);
+    extra64.writeUInt16LE(16, 2);
+    extra64.writeBigUInt64LE(BigInt(binario.length), 4);
+    extra64.writeBigUInt64LE(BigInt(binario.length), 12);
+    const lidas = await lerTudo(montarZip([{ nome: "a.jpg", conteudo: binario, metodo: 0, extra: extra64 }, { nome: "b.jpg", conteudo: binario, extra: extra64 }]));
+    expect(conteudo(lidas["a.jpg"]).equals(binario)).toBe(true);
+    expect(conteudo(lidas["b.jpg"]).equals(binario)).toBe(true);
+  });
+
+  it("recusa ZIP64, zip em partes, criptografia e outros métodos", async () => {
+    const a = { nome: "a.jpg", conteudo: binario };
+    await expect(abrirZip(await salvar(montarZip([a], { localizadorZip64: true })))).rejects.toThrow(MSG_ZIP64);
+    const offset64 = montarZip([a]);
+    offset64.writeUInt32LE(0xffff_ffff, offset64.length - 6);
+    await expect(abrirZip(await salvar(offset64))).rejects.toThrow(MSG_ZIP64);
+
+    const partes = montarZip([a]);
+    partes.writeUInt16LE(1, partes.length - 22 + 4);
+    await expect(abrirZip(await salvar(partes))).rejects.toThrow(MSG_ZIP_EM_PARTES);
+
+    await expect(abrirZip(await salvar(montarZip([{ ...a, flags: 0x0801 }])))).rejects.toThrow(MSG_ZIP_CRIPTOGRAFADO);
+    await expect(abrirZip(await salvar(montarZip([{ ...a, metodo: 12 }])))).rejects.toThrow(MSG_ZIP_METODO);
   });
 });

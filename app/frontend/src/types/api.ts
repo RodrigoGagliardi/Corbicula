@@ -393,6 +393,15 @@ export interface ResumoImportacao {
   coloniasSemEspecie: string[];
 }
 
+// POST /exportacao/fotos/importar: as fotos do zip que entraram e as que ficaram
+// de fora, com o motivo (registro não encontrado, repetido, arquivo inválido...).
+export interface ResumoImportacaoFotos {
+  importadas: number;
+  ignoradas: { arquivo: string; motivo: string }[];
+  // Fotos cujo arquivo já faltava quando o zip foi exportado: não voltam.
+  ausentesNaExportacao: number;
+}
+
 // ─── Central de Alertas (tela 30) ────────────────────────────────────────────
 
 export type TipoAlerta = "nunca_avaliada" | "sem_inspecao" | "score_baixo" | "queda_score" | "parametro_ruim";

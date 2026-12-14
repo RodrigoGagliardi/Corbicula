@@ -13,8 +13,15 @@ import { pendenciasDoAparelho } from "../../services/offline/sessao";
 import { pedirCargaCompleta, sincronizacaoOk, sincronizar } from "../../services/offline/sincronizacao";
 import { useAuth } from "../../store/auth";
 import { useSincronizacao } from "../../store/sincronizacao";
-import type { ResumoImportacao } from "../../types/api";
-import { contar, LIMITE_BACKUP_BYTES, lerArquivoBackup, motivoBloqueioRestaurar, type PreviaBackup } from "../../utils/backup";
+import type { ResumoImportacao, ResumoImportacaoFotos } from "../../types/api";
+import {
+  contar,
+  LIMITE_BACKUP_BYTES,
+  LIMITE_ZIP_FOTOS_BYTES,
+  lerArquivoBackup,
+  motivoBloqueioRestaurar,
+  type PreviaBackup,
+} from "../../utils/backup";
 import { COR_STATUS } from "../../utils/score";
 import { VoltarConfiguracoes } from "./Configuracoes";
 
@@ -251,8 +258,8 @@ function RestaurarBackup() {
           <p className="text-sm text-muted-foreground">
             Traz de volta um backup baixado aqui, por exemplo depois de trocar de servidor ou de conta. Só numa conta sem
             colônias, avaliações nem colheitas. Tudo entra como foi registrado (códigos das colônias, datas, scores, clima e
-            histórico de status); seu meliponário e os parâmetros com o mesmo nome continuam como estão. As fotos não
-            entram: os arquivos de imagem não vão no backup.
+            histórico de status); seu meliponário e os parâmetros com o mesmo nome continuam como estão. As imagens não
+            vão no backup: depois de restaurá-lo, traga as fotos com o zip, logo abaixo.
           </p>
         </div>
       </div>
@@ -293,7 +300,7 @@ function RestaurarBackup() {
               {arquivo.previa.fotos === 1
                 ? "1 foto registrada no backup não será importada"
                 : `${contar(arquivo.previa.fotos, "foto", "fotos")} registradas no backup não serão importadas`}{" "}
-              (os arquivos de imagem não vão no backup).
+              (os arquivos de imagem não vão no backup; restaure-as depois com o zip de fotos).
             </Aviso>
           )}
           {bloqueioAparelho && (
@@ -336,7 +343,140 @@ function RestaurarBackup() {
           </div>
         </div>
       )}
+
+      <RestaurarFotos />
     </Cartao>
+  );
+}
+
+const formatarTamanho = (bytes: number) => {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} GB`;
+  if (bytes >= 1024 ** 2) return `${Math.ceil(bytes / 1024 ** 2).toLocaleString("pt-BR")} MB`;
+  return `${Math.ceil(bytes / 1024).toLocaleString("pt-BR")} KB`;
+};
+
+// Restaurar fotos: o zip de "Fotos (zip)" baixado da conta antiga. Cada foto
+// volta ao registro com os mesmos dados (colônia, data da avaliação ou da
+// colheita, parâmetro); as que não acham o registro voltam listadas.
+function RestaurarFotos() {
+  const queryClient = useQueryClient();
+  const online = useOnline();
+  const [arquivo, setArquivo] = useState<File | null>(null);
+  const [erroArquivo, setErroArquivo] = useState<string | null>(null);
+  const [resumo, setResumo] = useState<ResumoImportacaoFotos | null>(null);
+
+  const restaurar = useMutation({
+    mutationFn: (zip: File) => exportacaoApi.restaurarFotos(zip, zip.name),
+    onSuccess: (r) => {
+      setResumo(r);
+      setArquivo(null);
+      void queryClient.invalidateQueries();
+    },
+  });
+  const semResposta = restaurar.error instanceof ErroApi && restaurar.error.status === 0;
+
+  const escolher = (file: File | undefined) => {
+    setErroArquivo(null);
+    setArquivo(null);
+    setResumo(null);
+    restaurar.reset();
+    if (!file) return;
+    if (file.size > LIMITE_ZIP_FOTOS_BYTES) return setErroArquivo("Arquivo grande demais: o limite é 4 GB.");
+    setArquivo(file);
+  };
+
+  return (
+    <div className="space-y-3 border-t border-border pt-3">
+      <div className="space-y-1">
+        <h3 className="font-semibold text-foreground">Restaurar fotos (zip)</h3>
+        <p className="text-sm text-muted-foreground">
+          Depois do backup, escolha o zip de fotos baixado da conta antiga. Cada foto volta à colônia, avaliação, parâmetro
+          ou colheita com os mesmos dados (código da colônia, data, nome do parâmetro, produto); as que não acharem o
+          registro ficam de fora e são listadas. Só numa conta ainda sem fotos.
+        </p>
+      </div>
+
+      {resumo && <ResumoFotos resumo={resumo} />}
+
+      {!online && (
+        <p className="text-sm text-muted-foreground" role="status">
+          Sem conexão: restaurar as fotos exige conexão.
+        </p>
+      )}
+      <SeletorArquivo
+        aoEscolher={escolher}
+        rotulo="Escolher zip de fotos (.zip)"
+        aceitar="application/zip,.zip"
+        desabilitado={!online || restaurar.isPending}
+      />
+      {erroArquivo && (
+        <p className="text-sm text-destructive" role="alert">
+          {erroArquivo}
+        </p>
+      )}
+
+      {arquivo && (
+        <div className="space-y-3 rounded-xl border border-input bg-background p-3">
+          <p className="text-sm text-foreground">
+            <strong>{arquivo.name}</strong> · {formatarTamanho(arquivo.size)}
+          </p>
+          {semResposta ? (
+            <p className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive" role="alert">
+              Sem resposta do servidor: as fotos podem já ter sido restauradas. Confira as fotos de uma colônia antes de tentar
+              de novo (numa conta que já tem fotos, o servidor recusa).
+            </p>
+          ) : (
+            <MensagemErro erro={restaurar.error} />
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Botao onClick={() => restaurar.mutate(arquivo)} carregando={restaurar.isPending} disabled={!online}>
+              <ArchiveRestore className="size-4" aria-hidden /> Restaurar fotos
+            </Botao>
+            <Botao
+              variante="fantasma"
+              disabled={restaurar.isPending}
+              onClick={() => {
+                setArquivo(null);
+                restaurar.reset();
+              }}
+            >
+              Cancelar
+            </Botao>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ResumoFotos({ resumo }: { resumo: ResumoImportacaoFotos }) {
+  const n = resumo.ignoradas.length;
+  return (
+    <div className="space-y-2 rounded-xl border border-primary bg-background p-3" role="status">
+      <h4 className="flex items-center gap-2 font-semibold text-foreground">
+        <CheckCircle2 className="size-5 text-primary" aria-hidden />{" "}
+        {contar(resumo.importadas, "foto restaurada", "fotos restauradas")}
+      </h4>
+      {resumo.ausentesNaExportacao > 0 && (
+        <Aviso>
+          {contar(resumo.ausentesNaExportacao, "foto já faltava", "fotos já faltavam")} quando o zip foi exportado e não
+          {resumo.ausentesNaExportacao === 1 ? " voltou." : " voltaram."}
+        </Aviso>
+      )}
+      {n > 0 && (
+        <>
+          <Aviso>{contar(n, "foto ficou de fora", "fotos ficaram de fora")}, com o motivo:</Aviso>
+          <ul className="max-h-64 space-y-1 overflow-y-auto text-sm">
+            {resumo.ignoradas.map((f, i) => (
+              <li key={`${f.arquivo}-${i}`}>
+                <span className="break-all font-medium text-foreground">{f.arquivo}</span>{" "}
+                <span className="text-muted-foreground">— {f.motivo}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -385,7 +525,8 @@ function ResumoRestauracao({
           {resumo.fotosNaoImportadas === 1
             ? "1 foto registrada no backup não foi importada"
             : `${contar(resumo.fotosNaoImportadas, "foto", "fotos")} registradas no backup não foram importadas`}{" "}
-          (os arquivos de imagem não vão no backup).
+          (os arquivos de imagem não vão no backup). Para trazê-las, use "Restaurar fotos (zip)" com o zip baixado da
+          conta antiga.
         </Aviso>
       )}
       {resumo.especiesIgnoradas.length > 0 && (

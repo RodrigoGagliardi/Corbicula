@@ -1,8 +1,10 @@
 import type { FastifyPluginAsync } from "fastify/types/plugin";
 import type { FastifyReply } from "fastify/types/reply";
+import { erroRequisicao } from "../../shared/errors";
 import { authenticate } from "../../shared/middleware/authenticate";
 import { gerarCsv, type LinhaCsv } from "./csv";
 import { importarBackup } from "./exportacao.importar";
+import { conferirContaSemFotos, importarFotosZip, LIMITES_IMPORTAR_FOTOS } from "./exportacao.importarFotos";
 import {
   COLUNAS_AVALIACOES,
   COLUNAS_COLONIAS,
@@ -158,4 +160,31 @@ export const exportacaoRoutes: FastifyPluginAsync = async (app) => {
         "da conta é mantido. Fotos não são importadas (só contadas). Devolve o resumo do que entrou.",
     },
   }, async (request) => importarBackup(request.userId, request.body));
+
+  app.post("/fotos/importar", {
+    schema: {
+      tags: ["exportacao"],
+      summary: "Restaura as fotos a partir do zip de GET /exportacao/fotos (multipart/form-data)",
+      description:
+        "Campo `arquivo`: o zip exportado (até 4 GB; acima, 413), ou o mesmo conteúdo recompactado (deflate), desde " +
+        "que traga o fotos.json. Só numa conta sem nenhuma foto (409). Cada foto do índice é ligada ao registro da " +
+        "conta pelos dados dele, nunca pelos ids antigos: colônia pelo código; avaliação pela colônia + data exata; " +
+        "parâmetro pelo nome (sem maiúsculas/acentos) dentro da avaliação; colheita pela colônia + data exata + " +
+        "produto. As que casam são gravadas numa transação (ids e arquivos novos, legenda e data de envio mantidas); " +
+        "as outras voltam em `ignoradas` com o motivo (registro não encontrado, mais de um registro igual, arquivo " +
+        "ausente no zip, tipo ou tamanho inválido, arquivo corrompido). Foto acima de 5 MB descomprimida fica de fora. " +
+        "Zip inválido, ZIP64, com senha ou com outro método de compressão, ou sem o fotos.json: 400. " +
+        "Resposta: { importadas, ignoradas: [{ arquivo, motivo }], ausentesNaExportacao } (este último: fotos " +
+        "que já não tinham arquivo quando o zip foi exportado, a lista `ausentes` do índice).",
+    },
+  }, async (request) => {
+    if (!request.isMultipart()) throw erroRequisicao("Envie o zip como multipart/form-data (campo 'arquivo').");
+    await conferirContaSemFotos(request.userId);
+    const parte = await request.file({ limits: { fileSize: LIMITES_IMPORTAR_FOTOS.zipBytes, files: 1 } });
+    if (!parte || parte.fieldname !== "arquivo") {
+      parte?.file.resume(); // descarta o arquivo de outro campo
+      throw erroRequisicao("Nenhum arquivo enviado (campo 'arquivo').");
+    }
+    return importarFotosZip(request.userId, parte.file);
+  });
 };

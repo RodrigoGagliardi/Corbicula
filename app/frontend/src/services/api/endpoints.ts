@@ -22,6 +22,7 @@ import type {
   RespostaAuth,
   ResumoAplicacao,
   ResumoImportacao,
+  ResumoImportacaoFotos,
   ResumoProducao,
   TemplateParametros,
   Usuario,
@@ -31,6 +32,9 @@ import { api, baixarArquivo, TIMEOUT_LONGO_MS } from "./client";
 
 // Restaurar backup: acima do pior caso do servidor (ver exportacaoApi.restaurarBackup).
 export const TIMEOUT_RESTAURAR_MS = 300_000;
+// Restaurar fotos: o zip pode ter gigabytes (até 4 GB) e sobe inteiro antes de
+// o servidor responder.
+export const TIMEOUT_RESTAURAR_FOTOS_MS = 30 * 60_000;
 
 // O POST /alertas/resolvidos/lote aceita até 1000 chaves por requisição.
 export const LOTE_ALERTAS = 1000;
@@ -159,6 +163,13 @@ export const exportacaoApi = {
   // validação, espera e transação de até 120 s).
   restaurarBackup: (backup: object) =>
     api.post<ResumoImportacao>("/exportacao/backup/importar", backup, { timeoutMs: TIMEOUT_RESTAURAR_MS }),
+  // Restaura as imagens do zip de `fotos` numa conta sem fotos (em geral, depois
+  // de restaurar o backup): cada foto volta ao registro com os mesmos dados.
+  restaurarFotos: (zip: Blob, nome = "fotos.zip") => {
+    const form = new FormData();
+    form.append("arquivo", zip, nome);
+    return api.post<ResumoImportacaoFotos>("/exportacao/fotos/importar", form, { timeoutMs: TIMEOUT_RESTAURAR_FOTOS_MS });
+  },
   // A exportação aceita colônia, status e período (não o filtro por parâmetro).
   avaliacoes: ({ parametroId: _p, classificacao: _c, ...filtros }: FiltrosAvaliacoes, formato: "csv" | "json" = "csv") =>
     baixarArquivo(`/exportacao/avaliacoes${consulta({ ...filtros, formato })}`, `corbicula_avaliacoes.${formato}`),

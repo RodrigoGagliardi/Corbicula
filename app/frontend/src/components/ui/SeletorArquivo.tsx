@@ -1,15 +1,17 @@
 import { FileUp } from "lucide-react";
 import { useId } from "react";
 
-// Escolha de um arquivo .json (importar parâmetros, restaurar backup).
+// Escolha de um arquivo (importar parâmetros, restaurar backup ou fotos).
 export function SeletorArquivo({
   aoEscolher,
   rotulo = "Escolher arquivo .json",
   desabilitado = false,
+  aceitar = "application/json,.json",
 }: {
   aoEscolher: (f: File | undefined) => void;
   rotulo?: string;
   desabilitado?: boolean;
+  aceitar?: string;
 }) {
   const id = useId();
   return (
@@ -26,7 +28,7 @@ export function SeletorArquivo({
       <input
         id={id}
         type="file"
-        accept="application/json,.json"
+        accept={aceitar}
         className="sr-only"
         disabled={desabilitado}
         onChange={(e) => {

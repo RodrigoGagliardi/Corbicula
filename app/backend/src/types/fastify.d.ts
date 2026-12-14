@@ -18,6 +18,8 @@ declare module "fastify/types/request" {
     userId: string;
     // Espelha a augmentation do @fastify/multipart (que só toca "fastify").
     parts: import("fastify").FastifyRequest["parts"];
+    file: import("fastify").FastifyRequest["file"];
+    isMultipart: import("fastify").FastifyRequest["isMultipart"];
   }
 }
 
