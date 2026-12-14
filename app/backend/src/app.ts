@@ -41,7 +41,7 @@ export async function buildApp(opts: { logger?: boolean } = {}): Promise<Fastify
   await app.register(swaggerUi, swaggerUiOptions);
 
   app.setErrorHandler(
-    (error: Error, _request: FastifyRequest, reply: FastifyReply) => {
+    (error: Error, request: FastifyRequest, reply: FastifyReply) => {
       if (error instanceof ZodError) {
         return reply.status(400).send({
           error: "Dados inválidos",
@@ -59,6 +59,14 @@ export async function buildApp(opts: { logger?: boolean } = {}): Promise<Fastify
       if (code === "UNAUTHORIZED") return reply.status(401).send({ error: error.message });
       if (code === "NOT_FOUND") return reply.status(404).send({ error: error.message });
       if (code === "BAD_REQUEST") return reply.status(400).send({ error: error.message });
+
+      // Corpo acima do bodyLimit da rota (padrão 1 MiB; restaurar backup, 50 MB).
+      if (code === "FST_ERR_CTP_BODY_TOO_LARGE") {
+        const bytes = request.routeOptions.bodyLimit ?? 1024 * 1024;
+        const limite =
+          bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${Math.round(bytes / (1024 * 1024))} MB`;
+        return reply.status(413).send({ error: `Conteúdo grande demais: o limite é ${limite}.` });
+      }
 
       // Erros do próprio Fastify/plugins (JSON malformado, arquivo grande demais etc.)
       const statusCode = (error as { statusCode?: number }).statusCode;

@@ -232,6 +232,33 @@ describe("decisões", () => {
     expect((await db.get("colonias", nova.id))?.observacoes).toBe("corrigida");
   });
 
+  it("editar manualmente um create já morta recusado: data e motivo antigos não ficam por baixo do formulário", async () => {
+    const db = await entrarCarregado("substituir-create-status");
+    const base = { dataEntrada: "2026-11-01T12:00:00.000Z", origem: "captura", tipoCaixa: "INPA" } as const;
+    conexao.online = false;
+    const morta = await escritas.criarColonia({ ...base, status: "morta", statusDesde: "2026-11-05T12:00:00.000Z", motivoStatus: "frio" });
+    const outra = await escritas.criarColonia({ ...base, status: "morta", motivoStatus: "frio" });
+    conexao.online = true;
+    servidor(() => "erro", undefined, "Recusada");
+    await sincronizar("substituir-create-status");
+    const [p1, p2] = await decisoes.listarPendencias();
+
+    conexao.online = false;
+    // Para ativa: o formulário manda só o status.
+    await decisoes.substituirPendencia(p1!.op.id, { ...base, status: "ativa" });
+    // Para inativa sem motivo: o "frio" da operação não volta.
+    await decisoes.substituirPendencia(p2!.op.id, { ...base, status: "inativa" });
+
+    const fila = await banco.lerFila(db);
+    for (const op of fila) {
+      expect(op.operacao).toBe("create");
+      for (const campo of ["statusDesde", "motivoStatus", "motivoStatusDetalhe"]) expect(op.dados).not.toHaveProperty(campo);
+    }
+    expect(fila.map((o) => o.dados.status)).toEqual(["ativa", "inativa"]);
+    expect(await db.get("colonias", morta.id)).toMatchObject({ status: "ativa", statusDesde: null, motivoStatus: null, motivoStatusDetalhe: null });
+    expect(await db.get("colonias", outra.id)).toMatchObject({ status: "inativa", statusDesde: null, motivoStatus: null });
+  });
+
   it("editar manualmente depois das 5 falhas do servidor: o contador recomeça", async () => {
     const db = await entrarCarregado("substituir-falhas");
     conexao.online = false;

@@ -3,14 +3,24 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { avaliacoesApi } from "../../services/api/endpoints";
+import { pendenciaDoRegistro, substituirPendencia } from "../../services/offline/decisoes";
 import type { AvaliacaoDetalhada, Colonia, Parametro } from "../../types/api";
 import { FormularioAvaliacao } from "./NovaAvaliacao";
 
 // useDados carrega a store de preferências (matchMedia, ausente no jsdom); o formulário só usa as chaves.
-vi.mock("../../hooks/useDados", () => ({ chaves: { colonias: ["colonias"] }, useColonias: vi.fn(), useParametros: vi.fn() }));
+vi.mock("../../hooks/useDados", () => ({
+  chaves: { colonias: ["colonias"] },
+  useColonias: vi.fn(),
+  useParametros: vi.fn(),
+  useEspecies: () => ({ data: [] }),
+}));
 vi.mock("../../services/api/endpoints", () => ({
   avaliacoesApi: { criar: vi.fn(), atualizar: vi.fn() },
   fotosApi: { enviar: vi.fn() },
+}));
+vi.mock("../../services/offline/decisoes", () => ({
+  substituirPendencia: vi.fn(async () => ({ id: "a1" })),
+  pendenciaDoRegistro: vi.fn(async () => null),
 }));
 
 const criar = vi.mocked(avaliacoesApi.criar);
@@ -60,11 +70,11 @@ const SALVA = {
   ],
 } as AvaliacaoDetalhada;
 
-function renderizar(avaliacao?: AvaliacaoDetalhada) {
+function renderizar(avaliacao?: AvaliacaoDetalhada, caminho = "/") {
   const cliente = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
   render(
     <QueryClientProvider client={cliente}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[caminho]}>
         <FormularioAvaliacao colonia={COLONIA} parametros={[PARAMETRO]} {...(avaliacao && { avaliacao })} />
       </MemoryRouter>
     </QueryClientProvider>
@@ -74,6 +84,7 @@ function renderizar(avaliacao?: AvaliacaoDetalhada) {
 beforeEach(() => {
   criar.mockResolvedValue({ id: "a1" } as AvaliacaoDetalhada);
   atualizar.mockResolvedValue({ id: "a1" } as AvaliacaoDetalhada);
+  vi.mocked(pendenciaDoRegistro).mockImplementation(async () => null);
 });
 afterEach(() => {
   cleanup();
@@ -129,5 +140,28 @@ describe("FormularioAvaliacao: campos de contexto opcionais", () => {
       motivoInspecao: null,
       motivosAcoes: null,
     });
+  });
+});
+
+describe("FormularioAvaliacao: editar manualmente uma pendência", () => {
+  it("conflito: a nota mostra os campos em conflito e salvar substitui a pendência", async () => {
+    const op = {
+      id: "op9",
+      operacao: "update",
+      estado: "conflito",
+      conflitos: [{ campo: "observacoesGerais", local: "Mel escorrendo", servidor: "Tudo normal" }],
+    } as never;
+    vi.mocked(pendenciaDoRegistro).mockImplementation(async (id) => (id === "a1" ? op : null));
+    renderizar(SALVA, "/app/colonias/c1/avaliacoes/a1/editar?pendencia=op9");
+
+    expect(screen.getByText(/Você está resolvendo uma pendência/)).toBeInTheDocument();
+    const linha = (await screen.findByRole("rowheader", { name: "Observações gerais" })).closest("tr")!;
+    expect(within(linha).getByText("Mel escorrendo")).toBeInTheDocument();
+    expect(within(linha).getByText("Tudo normal")).toBeInTheDocument();
+    expect(pendenciaDoRegistro).toHaveBeenCalledWith("a1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Salvar alterações" }));
+    await waitFor(() => expect(substituirPendencia).toHaveBeenCalledWith("op9", expect.any(Object)));
+    expect(atualizar).not.toHaveBeenCalled();
   });
 });

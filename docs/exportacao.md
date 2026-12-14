@@ -21,6 +21,7 @@ os dados do usuário autenticado. Respostas vêm como anexo
 | `GET /exportacao/historico-status` | `formato`, `coloniaId`, `desde`, `ate` (pela data percebida) | Uma linha por mudança de status de colônia |
 | `GET /exportacao/protocolos` | — (só JSON) | Os protocolos de avaliação: parâmetros e critérios aplicados, hash e template de origem |
 | `GET /exportacao/backup` | — | JSON estruturado com todos os dados do usuário |
+| `POST /exportacao/backup/importar` | — (body: o arquivo do backup, até 50 MB) | Restaura o backup numa conta sem colônias, avaliações nem colheitas — ver "Restaurar o backup" |
 | `GET /parametros/exportar` | — | Os parâmetros de avaliação (critérios + critérios por espécie), reimportáveis — ver abaixo |
 
 `formato` = `csv` (padrão) ou `json`. Datas dos filtros em ISO 8601 (`2026-01-01` ou `2026-01-01T00:00:00Z`).
@@ -61,7 +62,7 @@ descrição de como foi calculado.
 | colonia_id | UUID | Identificador da colônia |
 | codigo | texto | Código `[KEW]-[NNN]` gerado automaticamente (ex.: `TETRANGU-001`) |
 | status | texto | `ativa`, `inativa`, `morta` |
-| status_desde | data-hora | Data em que o usuário percebeu a mudança para o status atual (padrão: o momento do registro; numa mudança feita offline, o momento da operação no aparelho). Nunca no futuro nem antes do dia de entrada. Vazio = não registrado (colônia nunca mudou de status nem teve o status corrigido desde 06/11/2026) |
+| status_desde | data-hora | Data em que o usuário percebeu a mudança para o status atual (padrão: o momento do registro; numa mudança feita offline, o momento da operação no aparelho). Nunca no futuro nem antes do dia de entrada. Numa colônia cadastrada já inativa/morta (desde 07/12/2026), é a data informada no cadastro ou, só com o motivo, o momento do registro. Vazio = não registrado (colônia nunca mudou de status nem teve o status corrigido desde 06/11/2026, ou foi cadastrada já inativa/morta sem data nem motivo) |
 | motivo_status | texto | Motivo da mudança para o status atual (vocabulário abaixo). Vazio = não registrado |
 | motivo_status_detalhe | texto | Texto livre (acompanha `outro`) |
 | classe_motivo_status | texto | `evento` ou `censura` (vocabulário abaixo); vazio sem motivo ou com motivo sem classe |
@@ -136,7 +137,7 @@ reconstituídas**: para elas só existe o status atual em `colonias`.
 |--------|------|-----------|
 | historico_id | UUID | Identificador da entrada |
 | colonia_id / colonia_codigo / especie_codigo | | Colônia |
-| status_anterior / status_novo | texto | `ativa`, `inativa`, `morta`. `status_anterior` vazio = desconhecido: a entrada nasceu de uma correção numa colônia que ainda não tinha histórico (criada já inativa/morta, ou que mudou de status antes de 06/11/2026); `status_novo` é o status que ela tinha na correção |
+| status_anterior / status_novo | texto | `ativa`, `inativa`, `morta`. `status_anterior` vazio = primeira entrada, sem status anterior conhecido: (a) registrada na criação de colônia já inativa/morta, com a data e/ou o motivo informados no cadastro (desde 07/12/2026); `status_novo` é o status do cadastro; ou (b) nascida de uma correção numa colônia que ainda não tinha histórico (cadastrada já inativa/morta sem data nem motivo, ou que mudou de status antes de 06/11/2026); `status_novo` é o status que ela tinha na correção |
 | data_percebida | data-hora | "Data em que percebi" a mudança (padrão: o dia do registro). É um limite superior da data real; o limite inferior vem da última inspeção com a colônia ativa |
 | motivo | texto | Vocabulário abaixo. Vazio = não registrado |
 | motivo_detalhe | texto | Texto livre |
@@ -149,6 +150,11 @@ entrada, não cria outra; o valor anterior não é guardado (`atualizado_em` ind
 que houve correção). Sem nenhuma entrada, a correção cria a primeira (com
 `status_anterior` vazio); se ela não traz data, `data_percebida` é o
 `status_desde` que a colônia já tinha ou, sem ele, o momento da correção.
+Uma colônia cadastrada já inativa/morta com data ou motivo (desde 07/12/2026)
+ganha a primeira entrada no próprio cadastro, também com `status_anterior`
+vazio; só com o motivo, `data_percebida` é o momento do registro (no cadastro
+feito offline, o da operação no aparelho). Cadastrada sem data nem motivo, não
+ganha entrada.
 
 *Limite para análise de sobrevivência:* uma entrada seguida de outra com motivo
 `correcao_registro` foi um registro errado (a colônia não chegou a mudar de
@@ -212,6 +218,62 @@ por espécie), `colonias`, `avaliacoes` (com parâmetros), `producoes`, `fotos`
 (metadados + `url`), `historicoStatus` e `protocolos`. Os campos que o banco guarda como JSON em texto já saem
 convertidos em objeto. Os arquivos de imagem **não** entram no JSON (a
 exportação em zip ainda está pendente).
+
+### Restaurar o backup
+
+`POST /exportacao/backup/importar` recebe o próprio arquivo de
+`GET /exportacao/backup` (corpo JSON, até 50 MB; acima, 413) e o grava na conta
+autenticada. Na tela: *Configurações → Exportar e restaurar dados → Restaurar
+backup* (só online e com a fila do aparelho vazia; depois de gravar, o app faz
+uma carga completa da cópia local).
+
+- **Só em conta vazia:** sem colônias, avaliações nem colheitas (parâmetros e
+  meliponário podem existir). Senão, 409 *"Só dá para restaurar um backup numa
+  conta sem colônias, avaliações nem colheitas."*
+- **Tudo ou nada:** o arquivo inteiro é validado antes de gravar, e a gravação é
+  uma transação só. Arquivo de outro tipo (parâmetros, CSV, `metadados.fonte`
+  ≠ `Corbicula` ou `recurso` ≠ `backup`): 400 *"Este arquivo não é um backup do
+  Corbicula."*. Campo inválido ou relação quebrada (avaliação de colônia que não
+  está no arquivo, parâmetro avaliado sem par, id ou código repetido): 400 com
+  `detalhes: [{ campo, mensagem }]`, a mensagem começando pelo registro e campo
+  (`avaliacoes[1].coloniaId: …`).
+- **Nada é recalculado:** códigos das colônias, datas, score e status das
+  avaliações, clima e `clima_fonte` (sem nova busca na Open-Meteo), protocolo,
+  motivos e histórico de status entram como vieram.
+- **Ids novos** para todos os registros, com as relações remapeadas. `createdAt`
+  (`registrado_em`) é o original; `updatedAt` (`atualizado_em`) é o momento da
+  restauração, para o PWA baixar tudo. Exceção: no histórico de status o
+  `updatedAt` original é mantido, porque indica uma entrada corrigida.
+- **Parâmetros** casados pelo nome sem diferenciar maiúsculas/acentos (a regra da
+  importação de parâmetros): o que a conta já tem fica com os critérios dela
+  (reativado se o do backup estava ativo); os demais são criados com os critérios
+  do backup, inclusive os inativos referenciados por avaliações. Conta sem
+  parâmetros recebe a ordem do backup.
+- **Espécies** pelo código Kew. Código fora do catálogo desta instalação: a
+  colônia entra sem espécie (o código dela é mantido) e o critério por espécie é
+  ignorado; os dois aparecem no resumo.
+- **Protocolos** casados pelo `hash` com os que a conta já tem; os demais são
+  gravados como vieram.
+- **Meliponário:** o da conta é mantido; sem ele, entra o do backup.
+- **Fotos** não entram (os arquivos não estão no JSON); o resumo diz quantas.
+- Alertas resolvidos e preferências não estão no backup. E-mail, nome e senha da
+  conta nunca mudam.
+
+Resposta (resumo):
+
+```json
+{
+  "colonias": 4, "avaliacoes": 3, "producoes": 2, "historicoStatus": 2,
+  "protocolos": { "criados": 3, "existentes": 0 },
+  "parametros": { "criados": ["Sanidade"], "existentes": ["População"], "reativados": [] },
+  "meliponario": "importado",
+  "fotosNaoImportadas": 1,
+  "especiesIgnoradas": [], "coloniasSemEspecie": []
+}
+```
+
+`meliponario` = `importado`, `mantido` (a conta já tinha) ou `ausente` (nem a
+conta nem o backup tinham).
 
 ### parâmetros (JSON reimportável)
 

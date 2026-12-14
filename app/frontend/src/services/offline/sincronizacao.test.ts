@@ -25,7 +25,9 @@ vi.mock("../api/endpoints", () => ({
   especiesApi: { listar: apis.listarEspecies },
 }));
 
-const { desdeDoPedido, MARGEM_DESDE_MS, pedirArmazenamentoPersistente, puxarAlteracoes } = await import("./sincronizacao");
+const { desdeDoPedido, MARGEM_DESDE_MS, pedirArmazenamentoPersistente, pedirCargaCompleta, puxarAlteracoes } = await import(
+  "./sincronizacao"
+);
 
 const RESPOSTA: RespostaAlteracoes = {
   servidorEm: "2026-11-05T10:00:00.000Z",
@@ -225,5 +227,30 @@ describe("pedirArmazenamentoPersistente", () => {
     vi.stubGlobal("navigator", { storage: { persisted: async () => true, persist } });
     await expect(pedirArmazenamentoPersistente("u1")).resolves.toBe(true);
     expect(persist).not.toHaveBeenCalled();
+  });
+});
+
+describe("pedirCargaCompleta", () => {
+  it("marca meta.recarregar no banco do usuário: o próximo pull é uma carga completa", async () => {
+    await pedirCargaCompleta("u1");
+    expect(banco.abrirBanco).toHaveBeenCalledWith("u1");
+    expect(banco.atualizarMeta).toHaveBeenCalledWith({}, { recarregar: true });
+  });
+
+  it("sem IndexedDB ou com falha local: não lança", async () => {
+    banco.indexedDbDisponivel.mockReturnValue(false);
+    await expect(pedirCargaCompleta("u1")).resolves.toBeUndefined();
+    expect(banco.atualizarMeta).not.toHaveBeenCalled();
+
+    banco.indexedDbDisponivel.mockReturnValue(true);
+    banco.atualizarMeta.mockRejectedValueOnce(new Error("quota"));
+    await expect(pedirCargaCompleta("u1")).resolves.toBeUndefined();
+  });
+
+  it("o pull seguinte vai sem desde (carga completa) e atende o pedido", async () => {
+    banco.lerMeta.mockResolvedValue({ desde: "2026-11-04T00:00:00.000Z", ultimoPull: null, armazenamentoPersistente: null, recarregar: true } as never);
+    await puxarAlteracoes("u1");
+    expect(apis.alteracoes).toHaveBeenCalledWith(undefined);
+    expect(banco.aplicarPull).toHaveBeenCalledWith({}, RESPOSTA, expect.any(Set), expect.anything(), true);
   });
 });

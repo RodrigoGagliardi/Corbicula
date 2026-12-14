@@ -122,6 +122,19 @@ async function executarPull(usuarioId: string, pendentes: ReadonlySet<string>): 
   }
 }
 
+// Pede que o próximo pull seja uma carga completa (`meta.recarregar`), por
+// exemplo depois de restaurar um backup: o banco local passa a ter tudo o que o
+// servidor tem, sem depender do `desde`. Sem IndexedDB, não há o que recarregar.
+// Nunca lança.
+export async function pedirCargaCompleta(usuarioId: string): Promise<void> {
+  if (!indexedDbDisponivel()) return;
+  try {
+    await atualizarMeta(await abrirBanco(usuarioId), { recarregar: true });
+  } catch {
+    // Falha local: o pull incremental ainda traz o restaurado (gravado com updatedAt = agora).
+  }
+}
+
 // Pede ao navegador que não apague os dados locais sob pressão de espaço.
 // Quem decide é o navegador; o resultado fica em `meta.armazenamentoPersistente`
 // (false também quando a API não existe). Nunca lança.

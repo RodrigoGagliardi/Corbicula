@@ -365,7 +365,7 @@ describe("colônias — frequência de inspeção", () => {
 describe("colônias — histórico de status (data e motivo)", () => {
   const historico = async (api: Cliente, id: string) => (await api.get(`/colonias/${id}`)).body.historicoStatus;
 
-  it("criar uma colônia não gera entrada; os campos de status começam nulos", async () => {
+  it("criar uma colônia (mesmo morta) sem data nem motivo não gera entrada; os campos de status começam nulos", async () => {
     const { api } = await novoUsuario(app);
     const morta = await criarColonia(api, { status: "morta" });
     expect(morta).toMatchObject({ statusDesde: null, motivoStatus: null, motivoStatusDetalhe: null, historicoStatus: [] });
@@ -482,7 +482,7 @@ describe("colônias — histórico de status (data e motivo)", () => {
 });
 
 describe("colônias — correção sem histórico e validação da data", () => {
-  it("colônia criada como morta: a correção cria a primeira entrada, com status anterior nulo", async () => {
+  it("colônia criada como morta sem data nem motivo: a correção cria a primeira entrada, com status anterior nulo", async () => {
     const { api } = await novoUsuario(app);
     const c = await criarColonia(api, { status: "morta" });
 
@@ -522,5 +522,147 @@ describe("colônias — correção sem histórico e validação da data", () => 
     expect((await api.patch(`/colonias/${c.id}`, { status: "morta", statusDesde: quaseAgora })).status).toBe(200);
     // Mesmo dia da entrada vale.
     expect((await api.patch(`/colonias/${c.id}`, { statusDesde: "2026-01-10T08:00:00.000Z" })).status).toBe(200);
+  });
+});
+
+describe("colônias — data e motivo do status na criação", () => {
+  const NOVA = { dataEntrada: "2026-01-10T12:00:00.000Z", origem: "compra", tipoCaixa: "INPA" };
+
+  it("morta com data e motivo (outro + texto): uma entrada com status anterior nulo e a cópia na colônia", async () => {
+    const { api } = await novoUsuario(app);
+    const res = await api.post("/colonias", {
+      ...NOVA,
+      status: "morta",
+      statusDesde: "2026-03-01T12:00:00.000Z",
+      motivoStatus: "outro",
+      motivoStatusDetalhe: "tempestade derrubou a caixa",
+    });
+
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({
+      status: "morta",
+      statusDesde: "2026-03-01T12:00:00.000Z",
+      motivoStatus: "outro",
+      motivoStatusDetalhe: "tempestade derrubou a caixa",
+    });
+    expect(res.body.historicoStatus).toHaveLength(1);
+    expect(res.body.historicoStatus[0]).toMatchObject({
+      statusAnterior: null,
+      statusNovo: "morta",
+      dataPercebida: "2026-03-01T12:00:00.000Z",
+      motivo: "outro",
+      motivoDetalhe: "tempestade derrubou a caixa",
+    });
+    expect((await api.get(`/colonias/${res.body.id}`)).body.historicoStatus).toHaveLength(1);
+  });
+
+  it("só a data: entrada com a data e motivo nulo", async () => {
+    const { api } = await novoUsuario(app);
+    const c = await criarColonia(api, { status: "inativa", statusDesde: "2026-02-01T12:00:00.000Z" });
+    expect(c).toMatchObject({ statusDesde: "2026-02-01T12:00:00.000Z", motivoStatus: null, motivoStatusDetalhe: null });
+    expect(c.historicoStatus).toHaveLength(1);
+    expect(c.historicoStatus[0]).toMatchObject({
+      statusAnterior: null,
+      statusNovo: "inativa",
+      dataPercebida: "2026-02-01T12:00:00.000Z",
+      motivo: null,
+    });
+  });
+
+  it("só o motivo: data percebida = instante do registro", async () => {
+    const { api } = await novoUsuario(app);
+    const antes = Date.now();
+    const c = await criarColonia(api, { status: "morta", motivoStatus: "frio" });
+
+    const desde = new Date(c.statusDesde).getTime();
+    expect(desde).toBeGreaterThanOrEqual(antes - 1000);
+    expect(desde).toBeLessThanOrEqual(Date.now() + 1000);
+    expect(c.motivoStatus).toBe("frio");
+    expect(c.historicoStatus).toHaveLength(1);
+    expect(c.historicoStatus[0]).toMatchObject({ statusAnterior: null, statusNovo: "morta", motivo: "frio" });
+    expect(c.historicoStatus[0].dataPercebida).toBe(c.statusDesde);
+  });
+
+  it("sem data nem motivo: nenhuma entrada e campos nulos (null conta como não informado)", async () => {
+    const { api } = await novoUsuario(app);
+    const c = await criarColonia(api, { status: "morta", motivoStatus: null, motivoStatusDetalhe: null });
+    expect(c).toMatchObject({ statusDesde: null, motivoStatus: null, motivoStatusDetalhe: null, historicoStatus: [] });
+  });
+
+  it("status ativa com data, motivo ou detalhe: 400 e nada criado", async () => {
+    const { api } = await novoUsuario(app);
+    for (const extra of [
+      { statusDesde: "2026-02-01T12:00:00.000Z" },
+      { motivoStatus: "recuperada" },
+      { motivoStatusDetalhe: "texto" },
+    ]) {
+      // Sem `status`, vale o padrão (ativa).
+      for (const status of [{ status: "ativa" }, {}]) {
+        const res = await api.post("/colonias", { ...NOVA, ...status, ...extra });
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe("Data e motivo do status só valem na criação de colônia inativa ou morta.");
+      }
+    }
+    expect((await api.get("/colonias")).body).toEqual([]);
+  });
+
+  it("data no futuro ou antes do dia de entrada: 400 com a mensagem do PATCH e nada criado; mesmo dia e pequena diferença de relógio valem", async () => {
+    const { api } = await novoUsuario(app);
+    const futuro = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+
+    const noFuturo = await api.post("/colonias", { ...NOVA, status: "morta", statusDesde: futuro, motivoStatus: "frio" });
+    expect(noFuturo.status).toBe(400);
+    expect(noFuturo.body.error).toBe("A data da mudança de status não pode estar no futuro.");
+
+    const antes = await api.post("/colonias", { ...NOVA, status: "inativa", statusDesde: "2026-01-09T12:00:00.000Z" });
+    expect(antes.status).toBe(400);
+    expect(antes.body.error).toBe("A data da mudança de status não pode ser anterior à entrada da colônia (2026-01-10).");
+
+    expect((await api.post("/colonias", { ...NOVA, status: "morta", statusDesde: "ontem" })).status).toBe(400);
+    expect((await api.get("/colonias")).body).toEqual([]);
+
+    const quaseAgora = new Date(Date.now() + 60 * 1000).toISOString();
+    expect((await api.post("/colonias", { ...NOVA, status: "morta", statusDesde: quaseAgora })).status).toBe(201);
+    expect((await api.post("/colonias", { ...NOVA, status: "morta", statusDesde: "2026-01-10T08:00:00.000Z" })).status).toBe(201);
+  });
+
+  it("motivo incompatível com o status ou desconhecido: 400 e nada criado; `outro` vale para os dois", async () => {
+    const { api } = await novoUsuario(app);
+
+    const incompativel = await api.post("/colonias", { ...NOVA, status: "inativa", motivoStatus: "frio" });
+    expect(incompativel.status).toBe(400);
+    expect(incompativel.body.error).toBe('O motivo "frio" (Frio) não se aplica ao status "inativa".');
+    expect((await api.post("/colonias", { ...NOVA, status: "morta", motivoStatus: "venda_doacao" })).status).toBe(400);
+    expect((await api.post("/colonias", { ...NOVA, status: "morta", motivoStatus: "raio" })).status).toBe(400);
+    expect((await api.get("/colonias")).body).toEqual([]);
+
+    expect((await api.post("/colonias", { ...NOVA, status: "inativa", motivoStatus: "outro" })).status).toBe(201);
+    expect((await api.post("/colonias", { ...NOVA, status: "inativa", motivoStatus: "uniao" })).status).toBe(201);
+  });
+
+  it("só o detalhe, sem data nem motivo: 400 (não inventa a data) e nada criado; com a data, vai como veio", async () => {
+    const { api } = await novoUsuario(app);
+    const res = await api.post("/colonias", { ...NOVA, status: "morta", motivoStatusDetalhe: "formigas" });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("O detalhe do motivo só vale junto com a data ou o motivo do status.");
+    expect((await api.get("/colonias")).body).toEqual([]);
+
+    // Como no PATCH, o detalhe não exige `outro`.
+    const c = await criarColonia(api, { status: "morta", statusDesde: "2026-02-01T12:00:00.000Z", motivoStatusDetalhe: "formigas" });
+    expect(c.historicoStatus[0]).toMatchObject({ motivo: null, motivoDetalhe: "formigas" });
+  });
+
+  it("a entrada da criação é a que 'Corrigir data ou motivo' corrige (sem criar outra)", async () => {
+    const { api } = await novoUsuario(app);
+    const c = await criarColonia(api, { status: "morta", motivoStatus: "desconhecida", statusDesde: "2026-03-01T12:00:00.000Z" });
+
+    const res = await api.patch(`/colonias/${c.id}`, { motivoStatus: "orfandade" });
+    expect(res.status).toBe(200);
+    expect(res.body.historicoStatus).toHaveLength(1);
+    expect(res.body.historicoStatus[0]).toMatchObject({
+      statusAnterior: null,
+      motivo: "orfandade",
+      dataPercebida: "2026-03-01T12:00:00.000Z",
+    });
   });
 });

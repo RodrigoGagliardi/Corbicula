@@ -21,12 +21,16 @@ import type {
   ProducaoInput,
   RespostaAuth,
   ResumoAplicacao,
+  ResumoImportacao,
   ResumoProducao,
   TemplateParametros,
   Usuario,
 } from "../../types/api";
 import type { OperacaoSync, RespostaAlteracoes, RespostaSync } from "../offline/tipos";
 import { api, baixarArquivo, TIMEOUT_LONGO_MS } from "./client";
+
+// Restaurar backup: acima do pior caso do servidor (ver exportacaoApi.restaurarBackup).
+export const TIMEOUT_RESTAURAR_MS = 300_000;
 
 // O POST /alertas/resolvidos/lote aceita até 1000 chaves por requisição.
 export const LOTE_ALERTAS = 1000;
@@ -147,6 +151,11 @@ export const exportacaoApi = {
     baixarArquivo(`/exportacao/colonias?formato=${formato}`, `corbicula_colonias.${formato}`),
   // Todos os dados do usuário em um JSON (sem os arquivos de fotos, só as URLs).
   backup: () => baixarArquivo("/exportacao/backup", "corbicula_backup.json"),
+  // Restaura o backup (o próprio arquivo lido) numa conta sem colônias, avaliações
+  // nem colheitas. Prazo bem acima do pior caso do servidor (envio de até 50 MB,
+  // validação, espera e transação de até 120 s).
+  restaurarBackup: (backup: object) =>
+    api.post<ResumoImportacao>("/exportacao/backup/importar", backup, { timeoutMs: TIMEOUT_RESTAURAR_MS }),
   // A exportação aceita colônia, status e período (não o filtro por parâmetro).
   avaliacoes: ({ parametroId: _p, classificacao: _c, ...filtros }: FiltrosAvaliacoes, formato: "csv" | "json" = "csv") =>
     baixarArquivo(`/exportacao/avaliacoes${consulta({ ...filtros, formato })}`, `corbicula_avaliacoes.${formato}`),

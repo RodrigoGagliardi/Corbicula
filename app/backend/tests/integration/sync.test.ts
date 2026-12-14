@@ -570,4 +570,62 @@ describe("sync — data da mudança de status feita offline", () => {
     expect(colonia.statusDesde).toBe("2026-06-01T10:00:00.000Z");
     expect(colonia.historicoStatus[0]).toMatchObject({ statusNovo: "inativa", dataPercebida: "2026-06-01T10:00:00.000Z" });
   });
+
+  it("create já morta só com o motivo: a data percebida é o criadoEm da operação (no futuro, vale agora)", async () => {
+    const { api } = await novoUsuario(app);
+    const coloniaId = randomUUID();
+    const criacao = { ...op.criarColonia(coloniaId, { status: "morta", motivoStatus: "frio" }), criadoEm: "2026-06-01T10:00:00.000Z" };
+
+    expect(status(await api.post("/sync", { operacoes: [criacao] }))).toEqual(["aplicado"]);
+    const colonia = (await api.get(`/colonias/${coloniaId}`)).body;
+    expect(colonia).toMatchObject({ status: "morta", motivoStatus: "frio", statusDesde: "2026-06-01T10:00:00.000Z" });
+    expect(colonia.historicoStatus).toHaveLength(1);
+    expect(colonia.historicoStatus[0]).toMatchObject({
+      statusAnterior: null,
+      statusNovo: "morta",
+      motivo: "frio",
+      dataPercebida: "2026-06-01T10:00:00.000Z",
+    });
+
+    // Relógio do aparelho adiantado: criadoEm no futuro não vira data percebida.
+    const outraId = randomUUID();
+    const adiantada = {
+      ...op.criarColonia(outraId, { status: "inativa", motivoStatus: "uniao" }),
+      criadoEm: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString(),
+    };
+    expect(status(await api.post("/sync", { operacoes: [adiantada] }))).toEqual(["aplicado"]);
+    const desde = new Date((await api.get(`/colonias/${outraId}`)).body.statusDesde).getTime();
+    expect(desde).toBeLessThanOrEqual(Date.now() + 1000);
+  });
+
+  it("create já inativa com statusDesde: vale a data informada, não o criadoEm; sem data nem motivo, nada", async () => {
+    const { api } = await novoUsuario(app);
+    const comData = randomUUID();
+    const semNada = randomUUID();
+    const res = await api.post("/sync", {
+      operacoes: [
+        { ...op.criarColonia(comData, { status: "inativa", statusDesde: "2026-05-10T12:00:00.000Z" }), criadoEm: "2026-06-01T10:00:00.000Z" },
+        op.criarColonia(semNada, { status: "morta" }),
+      ],
+    });
+
+    expect(status(res)).toEqual(["aplicado", "aplicado"]);
+    const colonia = (await api.get(`/colonias/${comData}`)).body;
+    expect(colonia).toMatchObject({ statusDesde: "2026-05-10T12:00:00.000Z", motivoStatus: null });
+    expect(colonia.historicoStatus[0]).toMatchObject({ statusAnterior: null, dataPercebida: "2026-05-10T12:00:00.000Z" });
+    expect((await api.get(`/colonias/${semNada}`)).body).toMatchObject({ statusDesde: null, historicoStatus: [] });
+  });
+
+  it("create ativa com motivo: recusado com a mensagem do REST e nada criado", async () => {
+    const { api } = await novoUsuario(app);
+    const coloniaId = randomUUID();
+    const res = await api.post("/sync", { operacoes: [op.criarColonia(coloniaId, { motivoStatus: "recuperada" })] });
+
+    expect(res.body.resultados[0]).toMatchObject({
+      status: "erro",
+      erro: "Data e motivo do status só valem na criação de colônia inativa ou morta.",
+    });
+    expect(res.body.resultados[0]).not.toHaveProperty("retentavel");
+    expect((await api.get(`/colonias/${coloniaId}`)).status).toBe(404);
+  });
 });

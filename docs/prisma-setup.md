@@ -185,10 +185,12 @@ model Colonia {
 // Uma entrada por mudança efetiva de status, gravada pelo colonias.service na
 // mesma transação do update. Corrigir motivo/data sem mudar o status corrige a
 // última entrada (não cria outra); sem entrada, a correção cria a primeira, com
-// statusAnterior nulo. Criar a colônia não gera entrada.
+// statusAnterior nulo. Criar a colônia já inativa/morta com data ou motivo gera
+// a primeira entrada (statusAnterior nulo) na mesma transação do create; criar
+// sem data nem motivo, ou ativa, não gera entrada.
 model ColoniaStatusHistorico {
   id             String   @id @default(uuid()) @db.Uuid
-  statusAnterior String?  // ativa, inativa, morta; null = primeira entrada criada por uma correção
+  statusAnterior String?  // ativa, inativa, morta; null = primeira entrada, criada por uma correção ou na criação de colônia já inativa/morta
   statusNovo     String
   dataPercebida  DateTime // "data em que percebi"
   motivo         String?  // código de shared/vocabularios.ts (MOTIVOS_STATUS)

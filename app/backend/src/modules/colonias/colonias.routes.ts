@@ -43,6 +43,12 @@ export const coloniasRoutes: FastifyPluginAsync = async (app) => {
     schema: {
       tags: ["colonias"],
       summary: "Cadastra uma nova colônia",
+      description:
+        "statusDesde, motivoStatus e motivoStatusDetalhe (opcionais) só valem para colônia criada " +
+        "com status inativa ou morta (status ativa com algum deles = 400). Com data ou motivo, a criação " +
+        "grava a primeira entrada do histórico de status (statusAnterior null) e a cópia na colônia; " +
+        "só com o motivo, a data é o momento do registro (no /sync, o criadoEm da operação). " +
+        "Detalhe sozinho = 400. Sem data nem motivo, nada de status é gravado.",
     },
   }, async (request, reply) => {
     const data = criarColoniaSchema.parse(request.body);

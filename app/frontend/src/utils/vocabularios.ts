@@ -244,6 +244,44 @@ export function trocarStatus(original: StatusOriginal | undefined, novo: StatusC
   return { status: novo, desde: diaLocal(agora.toISOString()), motivo: null, detalhe: "", corrigindo: false };
 }
 
+// Criação: o status escolhido, sem data (começa vazia, nunca hoje: em branco =
+// não informado) e sem motivo. Os campos só aparecem para inativa/morta.
+// `informados`: os campos de um create que ficou parado na fila ("Editar
+// manualmente"), para o formulário reabrir com o que o usuário tinha posto.
+export function estadoStatusCriacao(status: StatusColonia = "ativa", informados?: PayloadStatus): EstadoStatus {
+  return {
+    status,
+    desde: informados?.statusDesde ? diaLocal(informados.statusDesde) : "",
+    motivo: informados?.motivoStatus ?? null,
+    detalhe: informados?.motivoStatusDetalhe ?? "",
+    corrigindo: false,
+  };
+}
+
+// Troca de status na criação: entre inativa e morta, a data fica e o motivo
+// só fica se servir para o novo status; para ativa, tudo é limpo.
+export function trocarStatusCriacao(estado: EstadoStatus, novo: StatusColonia): EstadoStatus {
+  if (novo === "ativa") return estadoStatusCriacao(novo);
+  const motivo = estado.motivo && motivoCompativel(estado.motivo, novo) ? estado.motivo : null;
+  return { ...estado, status: novo, motivo, detalhe: motivo ? estado.detalhe : "" };
+}
+
+// Campos de status do POST da colônia: o status e, só para inativa/morta, a
+// data e o motivo que o usuário informou (texto só com `outro`). Com data ou
+// motivo, o servidor grava a primeira entrada do histórico; só com o motivo, a
+// data é a do registro.
+export function payloadStatusCriacao(estado: EstadoStatus, agora: Date = new Date()): PayloadStatus {
+  if (estado.status === "ativa") return { status: estado.status };
+  const motivo = estado.motivo && motivoCompativel(estado.motivo, estado.status) ? estado.motivo : null;
+  const detalhe = motivo === "outro" ? textoOuNull(estado.detalhe) : null;
+  return {
+    status: estado.status,
+    ...(estado.desde && { statusDesde: instanteDoDia(estado.desde, agora) }),
+    ...(motivo !== null && { motivoStatus: motivo }),
+    ...(detalhe !== null && { motivoStatusDetalhe: detalhe }),
+  };
+}
+
 // Campos de status do PATCH da colônia.
 // - Status mudou: status + statusDesde (padrão hoje) + motivo (se escolhido e
 //   compatível) e texto (só com `outro`).

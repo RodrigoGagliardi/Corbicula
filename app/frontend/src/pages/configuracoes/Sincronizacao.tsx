@@ -2,10 +2,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, CloudUpload, Download, HardDrive, Image as ImagemIcone, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
+import { TabelaConflitos, useNomesPendencia } from "../../components/features/ConflitosPendencia";
 import { Botao, LinkBotao } from "../../components/ui/Botao";
 import { CabecalhoPagina, Cartao, Selo } from "../../components/ui/Cartao";
 import { Carregando, MensagemErro } from "../../components/ui/Estados";
-import { useEspecies } from "../../hooks/useDados";
 import { useOnline } from "../../hooks/useOnline";
 import {
   descartarPendencia,
@@ -20,7 +20,7 @@ import { sincronizar } from "../../services/offline/sincronizacao";
 import { useAuth } from "../../store/auth";
 import { useSincronizacao } from "../../store/sincronizacao";
 import { formatarDataHora, tempoRelativo } from "../../utils/format";
-import { formatarValorCampo, rotuloCampo, type ContextoValores } from "../../utils/pendencias";
+import type { ContextoValores } from "../../utils/pendencias";
 import { VoltarConfiguracoes } from "./Configuracoes";
 import { abrirBanco, indexedDbDisponivel, lerMeta } from "../../services/offline/banco";
 
@@ -29,22 +29,6 @@ import { abrirBanco, indexedDbDisponivel, lerMeta } from "../../services/offline
 // armazenamento do aparelho e as pendências que esperam decisão do usuário.
 
 const plural = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
-
-// Nomes para os ids que aparecem nos valores (parâmetros, colônias, espécies).
-function useNomes(): ContextoValores {
-  const usuarioId = useAuth((s) => s.usuario?.id);
-  const { data: especies } = useEspecies();
-  const { data: nomes = {} } = useQuery({
-    queryKey: ["sincronizacao", "nomes", usuarioId],
-    enabled: Boolean(usuarioId) && indexedDbDisponivel(),
-    queryFn: async () => {
-      const db = await abrirBanco(usuarioId!);
-      const [parametros, colonias] = await Promise.all([db.getAll("parametros"), db.getAll("colonias")]);
-      return Object.fromEntries([...parametros.map((p) => [p.id, p.nome]), ...colonias.map((c) => [c.id, c.codigo])]);
-    },
-  });
-  return { nomes: { ...nomes, ...Object.fromEntries((especies ?? []).map((e) => [e.id, e.nomePopular])) } };
-}
 
 function CartaoPendencia({ pendencia, ctx }: { pendencia: Pendencia; ctx: ContextoValores }) {
   const queryClient = useQueryClient();
@@ -93,27 +77,7 @@ function CartaoPendencia({ pendencia, ctx }: { pendencia: Pendencia; ctx: Contex
       </div>
 
       {conflito && op.conflitos?.length ? (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <caption className="sr-only">Campos alterados nos dois lados</caption>
-            <thead className="text-xs text-muted-foreground">
-              <tr>
-                <th className="py-1 pr-3 font-medium">Campo</th>
-                <th className="py-1 pr-3 font-medium">Neste aparelho</th>
-                <th className="py-1 font-medium">No servidor</th>
-              </tr>
-            </thead>
-            <tbody>
-              {op.conflitos.map((c) => (
-                <tr key={c.campo} className="border-t border-border align-top">
-                  <th scope="row" className="py-2 pr-3 font-medium text-foreground">{rotuloCampo(c.campo)}</th>
-                  <td className="py-2 pr-3 text-foreground">{formatarValorCampo(c.campo, c.local, ctx)}</td>
-                  <td className="py-2 text-foreground">{formatarValorCampo(c.campo, c.servidor, ctx)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <TabelaConflitos conflitos={op.conflitos} ctx={ctx} />
       ) : (
         <p className="text-sm text-foreground">{op.ultimoErro ?? "O servidor não aceitou esta mudança."}</p>
       )}
@@ -437,7 +401,7 @@ export function Sincronizacao() {
     queryKey: ["sincronizacao", "pendencias"],
     queryFn: listarPendencias,
   });
-  const ctx = useNomes();
+  const ctx = useNomesPendencia();
 
   return (
     <>

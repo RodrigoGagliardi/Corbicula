@@ -32,7 +32,7 @@ Legenda: ✅ pronta · ◐ parcial · 🚧 rota com página "em construção"
 | 31 | Perfil do Usuário | ◐ nome, e-mail, senha e exclusão da conta; sem foto, tipo de meliponicultor nem bio (o schema não tem esses campos) |
 | 32 | Dados do Meliponário | ✅ |
 | 33 | Preferências | ◐ tema e frequência de inspeção; sem idioma, unidades, formato de data e notificações |
-| 34 | Exportar/Importar Dados | ◐ exportação CSV/JSON e backup completo; sem importar, fotos em zip, Excel e PDF |
+| 34 | Exportar e restaurar dados | ◐ exportação CSV/JSON, backup completo e restauração do backup (13/12/2026); sem fotos em zip, Excel e PDF |
 | 35 | Sincronização Offline | ✅ (12/11/2026; demonstração em `docs/demonstracao-offline.md`) |
 
 ```
@@ -92,7 +92,7 @@ Legenda: ✅ pronta · ◐ parcial · 🚧 rota com página "em construção"
 │  31. Perfil do Usuário                                   │
 │  32. Dados do Meliponário                                │
 │  33. Preferências                                        │
-│  34. Exportar/Importar Dados                             │
+│  34. Exportar e restaurar dados                          │
 │  35. Sincronização Offline                               │
 └─────────────────────────────────────────────────────────┘
 ```
@@ -438,7 +438,16 @@ Legenda: ✅ pronta · ◐ parcial · 🚧 rota com página "em construção"
 - Histórico de alterações (quem, quando)
 
 > **Implementado (09/11/2026) — mudança de status com data e motivo** (`FormColonia.tsx`, regras em
-> `utils/vocabularios.ts`). Na criação (tela 9) só se escolhe o status; nada muda ali.
+> `utils/vocabularios.ts`). Na criação (tela 9), desde 07/12/2026, escolher Inativa ou Morta mostra
+> os mesmos campos (data e chips de motivo do status, `outro` com texto), todos opcionais; a data
+> **começa vazia** (nunca pré-preenchida com hoje), com mínimo no dia de entrada e sem data futura.
+> O POST só leva `statusDesde`/`motivoStatus`/`motivoStatusDetalhe` quando informados; com data ou
+> motivo, o servidor já grava a primeira entrada do histórico (status anterior vazio) e, só com o
+> motivo, a data é o momento do registro (offline, o da operação no aparelho). Sem data nem motivo,
+> nada de status é gravado, como antes. Colônia criada Ativa não mostra os campos.
+> Trocar entre Inativa e Morta mantém a data digitada e só tira um motivo que não serve ao novo
+> status. "Editar manualmente" de uma criação recusada pelo servidor abre o formulário com essas
+> mesmas regras (data e motivo da operação recusada, nunca a data de hoje preenchida sozinha).
 > - Ao trocar o status no formulário de edição aparecem, logo abaixo, **"Data em que percebi"**
 >   (padrão hoje, sem data futura nem anterior à entrada da colônia ou à data do status atual, para o
 >   histórico não sair de ordem) e os **chips de motivo** do status novo:
@@ -456,6 +465,8 @@ Legenda: ✅ pronta · ◐ parcial · 🚧 rota com página "em construção"
 >   futura, e à noite "agora" já seria o dia seguinte em UTC). A comparação usa a colônia como estava
 >   ao abrir o formulário: uma atualização em segundo plano não desfaz uma mudança feita em outro
 >   aparelho. Erro do servidor aparece no formulário.
+> - Aberto por "Editar manualmente" (tela 35, `?pendencia=`), o topo mostra a nota da pendência com os
+>   campos em conflito (aparelho × servidor) ou o motivo da recusa (08/12/2026).
 
 ---
 
@@ -687,6 +698,8 @@ Novembro 2024
 > Desde 09/11/2026 os chips de motivo da inspeção e de cada ação vêm pré-preenchidos com o que foi
 > salvo; um motivo desmarcado vai como `null` (apagado). O protocolo da avaliação só muda se o
 > conjunto de parâmetros avaliados mudar (regra do servidor).
+> Aberta por "Editar manualmente" (tela 35, `?pendencia=`), o topo mostra a nota da pendência com os
+> campos em conflito (aparelho × servidor) ou o motivo da recusa (08/12/2026).
 
 **Regras:**
 - Só pode editar avaliações dos últimos 7 dias
@@ -1096,6 +1109,9 @@ MAND-005
 - Baixo atrito, evento pontual
 - Ao salvar, atualiza a produção acumulada da colônia
 
+> A edição de uma colheita aberta por "Editar manualmente" (tela 35, `?pendencia=`) mostra no topo a
+> nota da pendência com os campos em conflito (aparelho × servidor) ou o motivo da recusa (08/12/2026).
+
 ---
 
 ### **27. Histórico de Produção** `/app/producao`
@@ -1214,7 +1230,7 @@ MAND-005
 
 ---
 
-### **34. Exportar/Importar Dados** `/app/configuracoes/dados`
+### **34. Exportar e restaurar dados** `/app/configuracoes/dados`
 
 **Objetivo:** Portabilidade e backup (relevante para LGPD e uso científico)
 
@@ -1231,6 +1247,24 @@ MAND-005
 
 **Excluir:**
 - Opção de apagar todos os dados (direito do usuário)
+
+> **Implementado** — `pages/configuracoes/Dados.tsx` ("Exportar e restaurar dados"):
+> - **Exportar:** backup completo (JSON) e colônias, avaliações e produção em CSV ou JSON
+>   (filtros por período/colônia nos históricos).
+> - **Restaurar backup (13/12/2026):** escolha do arquivo `.json` → prévia (data da exportação,
+>   meliponário e contagens de colônias, avaliações, colheitas, mudanças de status, parâmetros e
+>   protocolos; aviso das fotos que não entram) → "Restaurar" → resumo do que entrou (parâmetros
+>   criados, já existentes e reativados; meliponário importado ou mantido; fotos não importadas;
+>   espécies fora do catálogo e colônias gravadas sem espécie). Depois, carga completa da cópia
+>   local ("Baixando os dados para este aparelho…", com "Tentar de novo" se falhar). Só numa conta
+>   sem colônias, avaliações nem colheitas (409 do servidor); escolher o arquivo e restaurar ficam
+>   desabilitados sem conexão ou com mudanças/fotos do aparelho ainda não enviadas, com o motivo.
+>   Arquivo de outro tipo ou acima de 50 MB é recusado já na escolha. Antes de enviar, a fila e as fotos
+>   do aparelho são conferidas de novo no banco local. Sem resposta do servidor (prazo de 300 s ou conexão
+>   caída), a tela avisa que o backup pode já ter sido restaurado e oferece baixar a cópia local para
+>   conferir. Regras em `docs/exportacao.md`.
+> - **Importar parâmetros:** na tela 18 (Templates de Parâmetros).
+> - Não feito: fotos em zip, Excel, PDF; apagar todos os dados é a exclusão da conta (tela 31).
 
 ---
 
@@ -1253,6 +1287,15 @@ MAND-005
 > - **Pendências de decisão:** conflito no mesmo campo (as duas versões lado a lado; manter a do servidor,
 >   manter a deste aparelho ou editar manualmente) e mudança recusada pelo servidor (editar manualmente ou
 >   descartar, com o que sai junto). Conflitos em campos diferentes se juntam sozinhos e não aparecem aqui.
+> - **"Editar manualmente"** (08/12/2026) abre o formulário de colônia, avaliação ou colheita com `?pendencia=`.
+>   A nota do topo ("Você está resolvendo uma pendência…") traz, num conflito, a mesma tabela desta tela
+>   (Campo / Neste aparelho / No servidor, mesmos rótulos e valores legíveis) só com os campos em conflito, e,
+>   numa recusa, "O servidor recusou esta mudança: {motivo}" ("motivo não informado" sem motivo). A tabela é só
+>   consulta: o formulário começa com a versão deste aparelho e o usuário digita o valor que quer manter. A versão
+>   do servidor vem do que a operação parada já guarda; só os nomes (espécies, parâmetros, colônias) são
+>   procurados como nesta tela. Se a operação já foi resolvida, ou se a primeira parada do registro é outra,
+>   fica só a nota. Salvar substitui a operação parada como antes. Tabela e nomes (parâmetros, colônias,
+>   espécies) vêm de `components/features/ConflitosPendencia.tsx`, compartilhado com esta tela.
 > - **Fila de envio** (mudanças que ainda não chegaram ao servidor).
 > - **Fotos guardadas neste aparelho** (13/11/2026): miniatura, registro e situação — aguardando envio, esperando uma decisão
 >   (o registro depende de uma mudança parada) ou recusada pelo servidor (com o motivo). A recusada tem "Tentar de novo";

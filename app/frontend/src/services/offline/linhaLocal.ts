@@ -51,6 +51,10 @@ export function novaColonia(id: string, dados: ColoniaInput, ctx: ContextoColoni
   // Filha sem espécie herda a da mãe (e o código segue o dela), como no servidor.
   const mae = dados.coloniaMaeId ? ctx.colonias.find((c) => c.id === dados.coloniaMaeId) : undefined;
   const especieId = dados.especieId ?? mae?.especieId ?? null;
+  // Criada já inativa/morta com data ou motivo: o servidor grava a primeira
+  // entrada do histórico e a cópia na colônia (só com o motivo, data = instante
+  // da operação). Sem data nem motivo, ou criada ativa, nada (campos nulos).
+  const temStatus = (dados.status ?? "ativa") !== "ativa" && Boolean(dados.statusDesde || dados.motivoStatus);
   return {
     id,
     userId: ctx.userId,
@@ -65,10 +69,9 @@ export function novaColonia(id: string, dados: ColoniaInput, ctx: ContextoColoni
     observacoes: dados.observacoes ?? null,
     status: dados.status ?? "ativa",
     frequenciaInspecaoDias: dados.frequenciaInspecaoDias ?? null,
-    // Criar a colônia não gera entrada no histórico de status (regra do servidor).
-    statusDesde: null,
-    motivoStatus: null,
-    motivoStatusDetalhe: null,
+    statusDesde: !temStatus ? null : dados.statusDesde ? iso(dados.statusDesde) : ctx.agora,
+    motivoStatus: temStatus ? (dados.motivoStatus ?? null) : null,
+    motivoStatusDetalhe: temStatus ? (dados.motivoStatusDetalhe ?? null) : null,
     especieId,
     coloniaMaeId: dados.coloniaMaeId ?? null,
     coloniaDoadoraCampeirasId: dados.coloniaDoadoraCampeirasId ?? null,
