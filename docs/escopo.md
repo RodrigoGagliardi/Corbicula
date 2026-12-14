@@ -419,7 +419,7 @@ Classificação:
 **Opções:**
 - Exportar todas as colônias
 - Exportar avaliações (período específico)
-- Exportar fotos (zip)
+- Exportar fotos (zip): as imagens de todas as fotos da conta, uma pasta por colônia, com o índice `fotos.json` (14/12/2026; formato em `docs/exportacao.md`; importar o zip ainda não existe)
 - Exportar backup completo
 - Restaurar o backup completo numa conta sem colônias, avaliações nem colheitas (13/12/2026; regras em `docs/exportacao.md`)
 
@@ -666,7 +666,7 @@ Status do score: verde / lima / âmbar / vermelho (semânticas, não mudam com o
 - ✅ Registro de colheitas (adiantado: entrou junto com o MVP)
 - ✅ Calendário de inspeções (mês com inspeções, colheitas, divisões e sugestões; frequência por colônia; sem agendamentos)
 - ✅ Sistema de alertas: central em `/app/alertas` (calculados das inspeções, resolver/reabrir, contador no menu); faltam avisos por e-mail/push
-- ◐ Exportação de dados: API completa (CSV/JSON + backup e restauração do backup), tela de exportação e restauração nas Configurações e exportação filtrada nos históricos; faltam as fotos em zip
+- ◐ Exportação de dados: API completa (CSV/JSON, backup e restauração do backup, fotos em zip), tela de exportação e restauração nas Configurações e exportação filtrada nos históricos; falta importar o zip de fotos numa conta restaurada
 - ◐ Melhorias de UX (contínuo)
 
 ### **Fase 4: Machine Learning**

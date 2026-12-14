@@ -14,7 +14,7 @@ import { Dados } from "./Dados";
 const conexao = vi.hoisted(() => ({ online: true }));
 vi.mock("../../hooks/useOnline", () => ({ useOnline: () => conexao.online }));
 vi.mock("../../services/api/endpoints", () => ({
-  exportacaoApi: { restaurarBackup: vi.fn(), backup: vi.fn(), colonias: vi.fn(), avaliacoes: vi.fn(), producoes: vi.fn() },
+  exportacaoApi: { restaurarBackup: vi.fn(), backup: vi.fn(), fotos: vi.fn(), colonias: vi.fn(), avaliacoes: vi.fn(), producoes: vi.fn() },
 }));
 vi.mock("../../services/offline/sincronizacao", () => ({
   pedirCargaCompleta: vi.fn(async () => undefined),
@@ -83,6 +83,46 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+describe("Fotos em zip", () => {
+  const botaoZip = () => screen.getByRole("button", { name: "Fotos (zip)" });
+
+  it("baixa o zip; sem fotos só no aparelho, nenhum aviso", async () => {
+    vi.mocked(exportacaoApi.fotos).mockResolvedValueOnce(undefined);
+    renderizar();
+    expect(screen.queryByText(/só neste aparelho/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Ainda não disponível/)).not.toBeInTheDocument();
+    fireEvent.click(botaoZip());
+    await waitFor(() => expect(exportacaoApi.fotos).toHaveBeenCalledTimes(1));
+    expect(exportacaoApi.backup).not.toHaveBeenCalled();
+  });
+
+  it("fotos só no aparelho: avisa quantas ficam de fora e o botão continua funcionando", async () => {
+    useSincronizacao.setState({ fotosPendentes: 2, fotosParadas: 1 });
+    renderizar();
+    expect(screen.getByText(/3 fotos ainda estão só neste aparelho e ficam de fora do zip/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sincronização" })).toHaveAttribute("href", "/app/configuracoes/sync");
+    act(() => useSincronizacao.setState({ fotosPendentes: 1, fotosParadas: 0 }));
+    expect(screen.getByText(/1 foto ainda está só neste aparelho e fica de fora do zip/)).toBeInTheDocument();
+    expect(botaoZip()).toBeEnabled();
+    fireEvent.click(botaoZip());
+    await waitFor(() => expect(exportacaoApi.fotos).toHaveBeenCalledTimes(1));
+  });
+
+  it("offline: botões do zip e do backup desabilitados", () => {
+    conexao.online = false;
+    renderizar();
+    expect(botaoZip()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Baixar backup (JSON)" })).toBeDisabled();
+  });
+
+  it("erro do servidor (413): mostra a mensagem", async () => {
+    vi.mocked(exportacaoApi.fotos).mockRejectedValueOnce(new ErroApi(413, "Fotos demais para um zip só: 70.000 arquivos, 3 GB."));
+    renderizar();
+    fireEvent.click(botaoZip());
+    expect(await screen.findByText(/Fotos demais para um zip só/)).toBeInTheDocument();
+  });
 });
 
 describe("Restaurar backup", () => {

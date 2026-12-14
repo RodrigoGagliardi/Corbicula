@@ -20,6 +20,7 @@ export interface Resposta<T = any> {
   status: number;
   body: T;
   texto: string;
+  bruto: Buffer; // corpo em bytes (zip)
   headers: Record<string, unknown>;
 }
 
@@ -39,7 +40,7 @@ export function cliente(app: FastifyInstance, token?: string) {
     } catch {
       // resposta não-JSON (CSV, 204 etc.)
     }
-    return { status: res.statusCode, body, texto: res.body, headers: res.headers };
+    return { status: res.statusCode, body, texto: res.body, bruto: res.rawPayload, headers: res.headers };
   }
 
   return {
@@ -123,4 +124,74 @@ export function formFoto(
     form.append("arquivo", new Blob([new Uint8Array(arquivo.conteudo)], { type: arquivo.tipo }), arquivo.nome ?? "foto");
   }
   return form;
+}
+
+// ─── Leitor de zip (só para os testes) ────────────────────────────────────────
+// Independente de src/modules/exportacao/zip.ts: CRC32 próprio (tabela) e leitura
+// pelo diretório central, como um descompactador faz. Confere assinaturas, que o
+// cabeçalho local bate com o central e o CRC de cada arquivo.
+
+const TABELA_CRC = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+
+export function crc32Teste(dados: Buffer): number {
+  let c = 0xffffffff;
+  for (const byte of dados) c = TABELA_CRC[(c ^ byte) & 0xff]! ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+export interface EntradaLida {
+  nome: string;
+  conteudo: Buffer;
+  crc: number;
+  metodo: number;
+  flags: number;
+  hora: number;
+  dia: number;
+}
+
+export function lerZip(zip: Buffer): EntradaLida[] {
+  const fim = zip.length - 22;
+  if (fim < 0 || zip.readUInt32LE(fim) !== 0x06054b50) throw new Error("zip sem fim do diretório central");
+  const total = zip.readUInt16LE(fim + 10);
+  if (zip.readUInt16LE(fim + 8) !== total) throw new Error("contagens divergentes");
+  const tamanhoCentral = zip.readUInt32LE(fim + 12);
+  let p = zip.readUInt32LE(fim + 16);
+  if (p + tamanhoCentral !== fim) throw new Error("diretório central fora do lugar");
+
+  const entradas: EntradaLida[] = [];
+  for (let i = 0; i < total; i++) {
+    if (zip.readUInt32LE(p) !== 0x02014b50) throw new Error(`entrada central ${i} sem assinatura`);
+    const flags = zip.readUInt16LE(p + 8);
+    const metodo = zip.readUInt16LE(p + 10);
+    const hora = zip.readUInt16LE(p + 12);
+    const dia = zip.readUInt16LE(p + 14);
+    const crc = zip.readUInt32LE(p + 16);
+    const comprimido = zip.readUInt32LE(p + 20);
+    const tamanho = zip.readUInt32LE(p + 24);
+    const n = zip.readUInt16LE(p + 28);
+    const extra = zip.readUInt16LE(p + 30);
+    const comentario = zip.readUInt16LE(p + 32);
+    const local = zip.readUInt32LE(p + 42);
+    const nome = zip.subarray(p + 46, p + 46 + n).toString("utf8");
+    p += 46 + n + extra + comentario;
+
+    if (zip.readUInt32LE(local) !== 0x04034b50) throw new Error(`${nome}: cabeçalho local sem assinatura`);
+    const nLocal = zip.readUInt16LE(local + 26);
+    const extraLocal = zip.readUInt16LE(local + 28);
+    if (zip.subarray(local + 30, local + 30 + nLocal).toString("utf8") !== nome) throw new Error(`${nome}: nome local diferente`);
+    if (zip.readUInt32LE(local + 14) !== crc || zip.readUInt32LE(local + 22) !== tamanho) {
+      throw new Error(`${nome}: cabeçalho local diferente do central`);
+    }
+    if (comprimido !== tamanho) throw new Error(`${nome}: tamanho comprimido diferente do original num STORE`);
+    const inicio = local + 30 + nLocal + extraLocal;
+    const conteudo = Buffer.from(zip.subarray(inicio, inicio + tamanho));
+    if (crc32Teste(conteudo) !== crc) throw new Error(`${nome}: CRC não confere`);
+    entradas.push({ nome, conteudo, crc, metodo, flags, hora, dia });
+  }
+  if (p !== fim) throw new Error("sobra no diretório central");
+  return entradas;
 }

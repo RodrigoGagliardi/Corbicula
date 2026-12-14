@@ -1,6 +1,11 @@
+import { randomUUID } from "node:crypto";
+import { unlink } from "node:fs/promises";
+import path from "node:path";
 import type { FastifyInstance } from "fastify/types/instance";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "../../src/config/database";
+import { LIMITES_ZIP } from "../../src/modules/exportacao/zip";
+import { env } from "../../src/shared/env";
 import { MSG_CONTA_COM_DADOS } from "../../src/modules/exportacao/exportacao.importar";
 import { MSG_NAO_E_BACKUP } from "../../src/modules/exportacao/exportacao.types";
 import {
@@ -17,7 +22,9 @@ import {
   criarParametros,
   formFoto,
   idEspecie,
+  lerZip,
   novoUsuario,
+  PNG,
   type Cliente,
 } from "../helpers";
 
@@ -898,5 +905,197 @@ describe("restaurar backup", () => {
     expect(b.avaliacoes.map((a: Registro) => a.protocoloId)).toEqual([null, null, null]);
     expect(b.historicoStatus).toEqual([]);
     expect(b.protocolos).toEqual([]);
+  });
+});
+
+describe("exportação — fotos em zip", () => {
+  type Enviada = { id: string; url: string; createdAt: string; conteudo: Buffer };
+  let dono: Cliente;
+  let colonia: { id: string; codigo: string };
+  let avaliacaoId: string;
+  let producaoId: string;
+  let fluxo: { id: string; parametroId: string };
+  let populacao: { id: string; parametroId: string };
+  const enviadas: Record<string, Enviada> = {};
+  let alheia: Enviada;
+
+  // Conteúdo único por foto: o zip tem de trazer exatamente os bytes enviados.
+  async function enviar(cli: Cliente, campos: Record<string, string>, tipo = "image/jpeg"): Promise<Enviada> {
+    const conteudo = Buffer.concat([PNG, Buffer.from(randomUUID())]);
+    const res = await cli.post("/fotos", formFoto(campos, { conteudo, tipo }));
+    if (res.status !== 201) throw new Error(`foto falhou: ${res.status} ${res.texto}`);
+    return { ...res.body, conteudo };
+  }
+
+  const baixar = async (cli: Cliente) => {
+    const res = await cli.get("/exportacao/fotos");
+    expect(res.status).toBe(200);
+    const entradas = lerZip(res.bruto);
+    const indice = JSON.parse(entradas.find((e) => e.nome === "fotos.json")!.conteudo.toString("utf8"));
+    return { res, entradas, indice };
+  };
+
+  const caminhoNoDisco = (url: string) => path.join(env.UPLOADS_DIR, url.slice("/uploads/".length));
+
+  beforeAll(async () => {
+    ({ api: dono } = await novoUsuario(app));
+    const pFluxo = await dono.post("/parametros", { nome: "Fluxo de entrada", criterioBom: "b", criterioMedio: "m", criterioRuim: "r" });
+    const pPop = await dono.post("/parametros", { nome: "População", criterioBom: "b", criterioMedio: "m", criterioRuim: "r" });
+    colonia = await criarColonia(dono, { especieId: await idEspecie(dono, "TETRANGU") });
+    const av = await criarAvaliacao(
+      dono,
+      colonia.id,
+      [
+        { parametroId: pFluxo.body.id, classificacao: "bom" },
+        { parametroId: pPop.body.id, classificacao: "medio" },
+      ],
+      { dataAvaliacao: "2026-03-15T10:00:00.000Z" }
+    );
+    avaliacaoId = av.body.id;
+    const doParametro = (id: string) => av.body.parametros.find((p: { parametroId: string }) => p.parametroId === id);
+    fluxo = doParametro(pFluxo.body.id);
+    populacao = doParametro(pPop.body.id);
+    producaoId = (
+      await dono.post("/producoes", {
+        coloniaId: colonia.id,
+        dataColheita: "2026-04-02T12:00:00.000Z",
+        tipoProduto: "mel",
+        quantidade: 200,
+        unidade: "ml",
+      })
+    ).body.id;
+
+    enviadas["colonia"] = await enviar(dono, { coloniaId: colonia.id, legenda: "Entrada da caixa" });
+    enviadas["avaliacao"] = await enviar(dono, { avaliacaoId });
+    enviadas["fluxo1"] = await enviar(dono, { avaliacaoParametroId: fluxo.id });
+    enviadas["fluxo2"] = await enviar(dono, { avaliacaoParametroId: fluxo.id });
+    enviadas["populacao"] = await enviar(dono, { avaliacaoParametroId: populacao.id }, "image/webp");
+    enviadas["colheita"] = await enviar(dono, { producaoId });
+
+    // createdAt fixos: o desempate entre fotos da mesma data (e o sufixo -2) não
+    // depende de dois envios caírem no mesmo milissegundo nem do relógio.
+    const fixos: [string, string][] = [
+      ["avaliacao", "2026-12-01T00:00:00.000Z"],
+      ["fluxo1", "2026-12-01T00:00:01.000Z"],
+      ["fluxo2", "2026-12-01T00:00:02.000Z"],
+      ["populacao", "2026-12-01T00:00:03.000Z"],
+      ["colonia", "2026-11-20T12:00:00.000Z"],
+    ];
+    for (const [chave, createdAt] of fixos) {
+      await prisma.foto.update({ where: { id: enviadas[chave]!.id }, data: { createdAt: new Date(createdAt) } });
+      enviadas[chave]!.createdAt = createdAt;
+    }
+
+    const outro = await novoUsuario(app);
+    alheia = await enviar(outro.api, { coloniaId: (await criarColonia(outro.api)).id });
+  });
+
+  it("zip com uma pasta por colônia, nomes legíveis, as imagens enviadas e o índice fotos.json", async () => {
+    const { res, entradas, indice } = await baixar(dono);
+    expect(res.headers["content-type"]).toBe("application/zip");
+    expect(res.headers["content-disposition"]).toMatch(/^attachment; filename="corbicula_fotos_\d{4}-\d{2}-\d{2}\.zip"$/);
+
+    const pasta = colonia.codigo;
+    expect(pasta).toBe("TETRANGU-001");
+    const diaColonia = "2026-11-20";
+    const esperado: [string, string][] = [
+      [`${pasta}/2026-03-15_avaliacao.jpg`, "avaliacao"],
+      [`${pasta}/2026-03-15_avaliacao_Fluxo-de-entrada.jpg`, "fluxo1"],
+      [`${pasta}/2026-03-15_avaliacao_Fluxo-de-entrada-2.jpg`, "fluxo2"],
+      [`${pasta}/2026-03-15_avaliacao_Populacao.webp`, "populacao"],
+      [`${pasta}/2026-04-02_colheita_mel.jpg`, "colheita"],
+      [`${pasta}/${diaColonia}_colonia.jpg`, "colonia"],
+    ];
+    expect(entradas.map((e) => e.nome)).toEqual([...esperado.map(([nome]) => nome), "fotos.json"]);
+    for (const [nome, chave] of esperado) {
+      const entrada = entradas.find((e) => e.nome === nome)!;
+      expect(entrada.metodo, nome).toBe(0); // STORE: sem recompressão
+      expect(entrada.conteudo.equals(enviadas[chave]!.conteudo), nome).toBe(true);
+    }
+    // Outra conta: nem o arquivo nem o registro.
+    expect(entradas.some((e) => e.conteudo.equals(alheia.conteudo))).toBe(false);
+    expect(JSON.stringify(indice)).not.toContain(alheia.id);
+
+    expect(indice.metadados).toMatchObject({ fonte: "Corbicula", recurso: "fotos", totalRegistros: 6 });
+    expect(indice.ausentes).toEqual([]);
+    const porArquivo = Object.fromEntries(indice.fotos.map((f: { arquivo: string }) => [f.arquivo, f]));
+    expect(porArquivo[`${pasta}/2026-03-15_avaliacao_Fluxo-de-entrada-2.jpg`]).toEqual({
+      arquivo: `${pasta}/2026-03-15_avaliacao_Fluxo-de-entrada-2.jpg`,
+      id: enviadas["fluxo2"]!.id,
+      legenda: null,
+      tamanhoKb: Math.ceil(enviadas["fluxo2"]!.conteudo.length / 1024),
+      createdAt: enviadas["fluxo2"]!.createdAt,
+      colonia: { id: colonia.id, codigo: pasta },
+      avaliacao: { id: avaliacaoId, dataAvaliacao: "2026-03-15T10:00:00.000Z" },
+      parametro: { id: fluxo.parametroId, nome: "Fluxo de entrada", avaliacaoParametroId: fluxo.id },
+      colheita: null,
+    });
+    expect(porArquivo[`${pasta}/2026-04-02_colheita_mel.jpg`]).toMatchObject({
+      id: enviadas["colheita"]!.id,
+      avaliacao: null,
+      parametro: null,
+      colheita: { id: producaoId, dataColheita: "2026-04-02T12:00:00.000Z", tipoProduto: "mel" },
+    });
+    expect(porArquivo[`${pasta}/${diaColonia}_colonia.jpg`]).toMatchObject({
+      id: enviadas["colonia"]!.id,
+      legenda: "Entrada da caixa",
+      avaliacao: null,
+      colheita: null,
+    });
+    // As mesmas fotos do backup (registro a registro, pelo id).
+    const backup = (await dono.get("/exportacao/backup")).body;
+    expect(indice.fotos.map((f: { id: string }) => f.id).sort()).toEqual(backup.fotos.map((f: { id: string }) => f.id).sort());
+  });
+
+  it("conta sem fotos: zip só com o fotos.json, lista vazia", async () => {
+    const vazia = await novoUsuario(app);
+    const { entradas, indice } = await baixar(vazia.api);
+    expect(entradas.map((e) => e.nome)).toEqual(["fotos.json"]);
+    expect(indice.fotos).toEqual([]);
+    expect(indice.ausentes).toEqual([]);
+    expect(indice.metadados.totalRegistros).toBe(0);
+  });
+
+  it("arquivo que não está no disco: as demais entram e o índice o lista em ausentes", async () => {
+    const conta = await novoUsuario(app);
+    const col = await criarColonia(conta.api);
+    const fica = await enviar(conta.api, { coloniaId: col.id });
+    const some = await enviar(conta.api, { coloniaId: col.id, legenda: "sumiu" });
+    await unlink(caminhoNoDisco(some.url));
+
+    const { entradas, indice } = await baixar(conta.api);
+    expect(entradas).toHaveLength(2);
+    expect(entradas[0]!.conteudo.equals(fica.conteudo)).toBe(true);
+    expect(indice.fotos.map((f: { id: string }) => f.id)).toEqual([fica.id]);
+    expect(indice.ausentes).toEqual([
+      expect.objectContaining({ id: some.id, legenda: "sumiu", url: some.url, colonia: { id: col.id, codigo: col.codigo } }),
+    ]);
+    expect(indice.ausentes[0]).not.toHaveProperty("arquivo");
+    expect(indice.metadados.totalRegistros).toBe(1); // só as que entraram no zip
+  });
+
+  it("acima dos limites do formato: 413 em pt-BR e nada do zip enviado", async () => {
+    const originais = { ...LIMITES_ZIP };
+    try {
+      LIMITES_ZIP.arquivos = 6; // 6 fotos + fotos.json
+      const muitos = await dono.get("/exportacao/fotos");
+      expect(muitos.status).toBe(413);
+      expect(muitos.headers["content-type"]).toMatch(/^application\/json/);
+      expect(muitos.headers["content-disposition"]).toBeUndefined();
+      expect(muitos.body.error).toMatch(/^Fotos demais para um zip só: 7 arquivos, /);
+
+      Object.assign(LIMITES_ZIP, originais);
+      LIMITES_ZIP.bytes = 1000;
+      const grande = await dono.get("/exportacao/fotos");
+      expect(grande.status).toBe(413);
+      expect(grande.body.error).toMatch(/^Fotos demais para um zip só: /);
+    } finally {
+      Object.assign(LIMITES_ZIP, originais);
+    }
+    expect((await dono.get("/exportacao/fotos")).status).toBe(200);
+  });
+
+  it("exige login", async () => {
+    expect((await cliente(app).get("/exportacao/fotos")).status).toBe(401);
   });
 });

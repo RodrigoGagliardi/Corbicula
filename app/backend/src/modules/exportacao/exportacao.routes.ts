@@ -128,6 +128,22 @@ export const exportacaoRoutes: FastifyPluginAsync = async (app) => {
     return reply.type("application/json; charset=utf-8").send(backup);
   });
 
+  app.get("/fotos", {
+    schema: {
+      tags: ["exportacao"],
+      summary: "Imagens de todas as fotos da conta em zip",
+      description:
+        "Uma pasta por colônia (código), com nomes AAAA-MM-DD_tipo[_parâmetro|_produto].ext (sufixo -2, -3… " +
+        "nos repetidos), as imagens como foram enviadas (sem recompressão) e o índice fotos.json, que liga cada " +
+        "arquivo ao registro (colônia, avaliação, parâmetro, colheita) e lista em `ausentes` as fotos cujo " +
+        "arquivo não está no servidor. Acima dos limites do formato (65 535 arquivos ou 4 GB), 413 e nada enviado.",
+    },
+  }, async (request, reply) => {
+    const zip = await exportacaoService.zipFotos(request.userId);
+    reply.header("Content-Disposition", `attachment; filename="corbicula_fotos_${hoje()}.zip"`);
+    return reply.type("application/zip").send(zip);
+  });
+
   app.post("/backup/importar", {
     bodyLimit: LIMITE_BACKUP_BYTES,
     schema: {

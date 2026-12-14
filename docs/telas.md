@@ -32,7 +32,7 @@ Legenda: ✅ pronta · ◐ parcial · 🚧 rota com página "em construção"
 | 31 | Perfil do Usuário | ◐ nome, e-mail, senha e exclusão da conta; sem foto, tipo de meliponicultor nem bio (o schema não tem esses campos) |
 | 32 | Dados do Meliponário | ✅ |
 | 33 | Preferências | ◐ tema e frequência de inspeção; sem idioma, unidades, formato de data e notificações |
-| 34 | Exportar e restaurar dados | ◐ exportação CSV/JSON, backup completo e restauração do backup (13/12/2026); sem fotos em zip, Excel e PDF |
+| 34 | Exportar e restaurar dados | ◐ exportação CSV/JSON, backup completo, restauração do backup (13/12/2026) e fotos em zip (14/12/2026); sem Excel e PDF nem importar o zip de fotos |
 | 35 | Sincronização Offline | ✅ (12/11/2026; demonstração em `docs/demonstracao-offline.md`) |
 
 ```
@@ -1250,7 +1250,12 @@ MAND-005
 
 > **Implementado** — `pages/configuracoes/Dados.tsx` ("Exportar e restaurar dados"):
 > - **Exportar:** backup completo (JSON) e colônias, avaliações e produção em CSV ou JSON
->   (filtros por período/colônia nos históricos).
+>   (filtros por período/colônia nos históricos). Os botões do backup ficam desabilitados sem conexão.
+> - **Fotos (zip) (14/12/2026):** botão no cartão do backup; baixa as imagens de todas as fotos da conta
+>   já enviadas ao servidor, uma pasta por colônia, com o índice `fotos.json` (formato em
+>   `docs/exportacao.md`). Com fotos guardadas só no aparelho (aguardando envio ou paradas), o cartão
+>   avisa quantas ficam de fora do zip, com o atalho para a Sincronização; o botão continua funcionando.
+>   Acima dos limites do formato zip, mostra a mensagem do servidor.
 > - **Restaurar backup (13/12/2026):** escolha do arquivo `.json` → prévia (data da exportação,
 >   meliponário e contagens de colônias, avaliações, colheitas, mudanças de status, parâmetros e
 >   protocolos; aviso das fotos que não entram) → "Restaurar" → resumo do que entrou (parâmetros
@@ -1264,7 +1269,8 @@ MAND-005
 >   caída), a tela avisa que o backup pode já ter sido restaurado e oferece baixar a cópia local para
 >   conferir. Regras em `docs/exportacao.md`.
 > - **Importar parâmetros:** na tela 18 (Templates de Parâmetros).
-> - Não feito: fotos em zip, Excel, PDF; apagar todos os dados é a exclusão da conta (tela 31).
+> - Não feito: importar o zip de fotos numa conta restaurada, Excel, PDF; apagar todos os dados é a
+>   exclusão da conta (tela 31).
 
 ---
 
