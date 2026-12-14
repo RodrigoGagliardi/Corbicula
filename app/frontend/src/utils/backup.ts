@@ -9,6 +9,9 @@ export const LIMITE_BACKUP_BYTES = 50 * 1024 * 1024;
 
 export const MSG_NAO_E_BACKUP = "Este arquivo não é um backup do Corbicula.";
 
+// Restaurar fotos: o mesmo limite do servidor (um zip sem ZIP64 não passa de 4 GB).
+export const LIMITE_ZIP_FOTOS_BYTES = 4 * 1024 ** 3;
+
 export interface PreviaBackup {
   exportadoEm: string | null;
   meliponario: string | null;

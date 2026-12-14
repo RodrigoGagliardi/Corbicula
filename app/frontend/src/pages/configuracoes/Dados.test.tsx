@@ -14,7 +14,15 @@ import { Dados } from "./Dados";
 const conexao = vi.hoisted(() => ({ online: true }));
 vi.mock("../../hooks/useOnline", () => ({ useOnline: () => conexao.online }));
 vi.mock("../../services/api/endpoints", () => ({
-  exportacaoApi: { restaurarBackup: vi.fn(), backup: vi.fn(), fotos: vi.fn(), colonias: vi.fn(), avaliacoes: vi.fn(), producoes: vi.fn() },
+  exportacaoApi: {
+    restaurarBackup: vi.fn(),
+    restaurarFotos: vi.fn(),
+    backup: vi.fn(),
+    fotos: vi.fn(),
+    colonias: vi.fn(),
+    avaliacoes: vi.fn(),
+    producoes: vi.fn(),
+  },
 }));
 vi.mock("../../services/offline/sincronizacao", () => ({
   pedirCargaCompleta: vi.fn(async () => undefined),
@@ -195,6 +203,12 @@ describe("Restaurar backup", () => {
     expect(sincronizar).not.toHaveBeenCalled();
   });
 
+  it("o resumo aponta o zip de fotos para trazer as imagens", async () => {
+    renderizar();
+    fireEvent.click(await escolherBackup());
+    expect(await screen.findByText(/use "Restaurar fotos \(zip\)"/)).toBeInTheDocument();
+  });
+
   it("arquivo ilegível ou de outro tipo: mensagem e nada enviado", async () => {
     renderizar();
     escolher(arquivo(() => Promise.reject(new Error("NotReadableError"))));
@@ -204,5 +218,101 @@ describe("Restaurar backup", () => {
     expect(await screen.findByText("Este arquivo não é um backup do Corbicula.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Restaurar$/ })).not.toBeInTheDocument();
     expect(restaurarBackup).not.toHaveBeenCalled();
+  });
+});
+
+describe("Restaurar fotos (zip)", () => {
+  const restaurarFotos = vi.mocked(exportacaoApi.restaurarFotos);
+  const seletorZip = () => screen.getByLabelText(/Escolher zip de fotos/) as HTMLInputElement;
+  const zip = new File(["PK"], "corbicula_fotos_2026-12-14.zip", { type: "application/zip" });
+  const escolherZip = (f: unknown = zip) => {
+    fireEvent.change(seletorZip(), { target: { files: [f] } });
+    return screen.findByRole("button", { name: "Restaurar fotos" });
+  };
+
+  it("offline: seletor desabilitado, com o motivo", () => {
+    conexao.online = false;
+    renderizar();
+    expect(seletorZip()).toBeDisabled();
+    expect(screen.getByText("Sem conexão: restaurar as fotos exige conexão.")).toBeInTheDocument();
+  });
+
+  it("aceita só .zip e mostra o arquivo escolhido antes de enviar", async () => {
+    renderizar();
+    expect(seletorZip()).toHaveAttribute("accept", "application/zip,.zip");
+    await escolherZip();
+    expect(screen.getByText("corbicula_fotos_2026-12-14.zip")).toBeInTheDocument();
+    expect(restaurarFotos).not.toHaveBeenCalled();
+  });
+
+  it("sucesso: envia o zip e mostra quantas entraram e as que ficaram de fora, com o motivo", async () => {
+    restaurarFotos.mockResolvedValueOnce({
+      importadas: 5,
+      ignoradas: [{ arquivo: "COL-001/2026-04-01_avaliacao.jpg", motivo: "Avaliação não encontrada" }],
+      ausentesNaExportacao: 0,
+    });
+    renderizar();
+    fireEvent.click(await escolherZip());
+    expect(await screen.findByText("5 fotos restauradas")).toBeInTheDocument();
+    expect(restaurarFotos).toHaveBeenCalledWith(zip, "corbicula_fotos_2026-12-14.zip");
+    expect(screen.getByText(/1 foto ficou de fora/)).toBeInTheDocument();
+    expect(screen.getByText("COL-001/2026-04-01_avaliacao.jpg")).toBeInTheDocument();
+    expect(screen.getByText(/Avaliação não encontrada/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Restaurar fotos" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/quando o zip foi exportado/)).not.toBeInTheDocument();
+  });
+
+  it("todas entraram: sem lista de fora", async () => {
+    restaurarFotos.mockResolvedValueOnce({ importadas: 1, ignoradas: [], ausentesNaExportacao: 0 });
+    renderizar();
+    fireEvent.click(await escolherZip());
+    expect(await screen.findByText("1 foto restaurada")).toBeInTheDocument();
+    expect(screen.queryByText(/ficou de fora|ficaram de fora/)).not.toBeInTheDocument();
+  });
+
+  it("fotos que já faltavam na exportação: o resumo diz quantas não voltaram", async () => {
+    restaurarFotos.mockResolvedValueOnce({ importadas: 4, ignoradas: [], ausentesNaExportacao: 2 });
+    renderizar();
+    fireEvent.click(await escolherZip());
+    expect(await screen.findByText("4 fotos restauradas")).toBeInTheDocument();
+    expect(screen.getByText("2 fotos já faltavam quando o zip foi exportado e não voltaram.")).toBeInTheDocument();
+  });
+
+  it("tamanho do arquivo escolhido: KB abaixo de 1 MB (inclusive vazio), MB e GB acima", async () => {
+    renderizar();
+    const casos: [number, string][] = [
+      [0, "0 KB"],
+      [2, "1 KB"],
+      [500 * 1024, "500 KB"],
+      [3 * 1024 ** 2, "3 MB"],
+      [1.5 * 1024 ** 3, "1,5 GB"],
+    ];
+    for (const [size, texto] of casos) {
+      fireEvent.change(seletorZip(), { target: { files: [{ name: `t${size}.zip`, size }] } });
+      expect(await screen.findByText(`t${size}.zip`)).toBeInTheDocument();
+      expect(screen.getByText(new RegExp(`· ${texto}$`))).toBeInTheDocument();
+    }
+  });
+
+  it("conta que já tem fotos (409): mostra a mensagem do servidor", async () => {
+    restaurarFotos.mockRejectedValueOnce(new ErroApi(409, "A conta já tem fotos: restaurar só é possível numa conta sem fotos."));
+    renderizar();
+    fireEvent.click(await escolherZip());
+    expect(await screen.findByText(/A conta já tem fotos/)).toBeInTheDocument();
+  });
+
+  it("sem resposta do servidor: avisa que as fotos podem já ter sido restauradas", async () => {
+    restaurarFotos.mockRejectedValueOnce(new ErroApi(0, "Sem conexão com o servidor."));
+    renderizar();
+    fireEvent.click(await escolherZip());
+    expect(await screen.findByText(/as fotos podem já ter sido restauradas/)).toBeInTheDocument();
+  });
+
+  it("acima de 4 GB: recusa sem enviar", async () => {
+    renderizar();
+    fireEvent.change(seletorZip(), { target: { files: [{ name: "enorme.zip", size: 5 * 1024 ** 3 }] } });
+    expect(await screen.findByText("Arquivo grande demais: o limite é 4 GB.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Restaurar fotos" })).not.toBeInTheDocument();
+    expect(restaurarFotos).not.toHaveBeenCalled();
   });
 });

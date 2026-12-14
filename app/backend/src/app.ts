@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify/types/instance";
 import type { FastifyReply } from "fastify/types/reply";
 import type { FastifyRequest } from "fastify/types/request";
 import { mkdir } from "node:fs/promises";
+import path from "node:path";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import fastifyStatic from "@fastify/static";
@@ -24,6 +25,19 @@ import { usersRoutes } from "./modules/users/users.routes";
 import { env } from "./shared/env";
 import { ehUuidInvalido } from "./shared/errors";
 
+// Caminho pedido em /uploads/ (relativo à pasta): tudo, menos tmp/ (sem
+// diferenciar maiúsculas, como no Windows; decodificado e normalizado antes).
+export function caminhoServido(caminho: string): boolean {
+  let decodificado: string;
+  try {
+    decodificado = decodeURIComponent(caminho);
+  } catch {
+    return false;
+  }
+  const partes = path.posix.normalize(`/${decodificado.replace(/\\/g, "/")}`).split("/").filter(Boolean);
+  return partes[0]?.toLowerCase() !== "tmp";
+}
+
 // Monta a aplicação sem abrir porta — usado pelo server.ts e pelos testes (app.inject).
 export async function buildApp(opts: { logger?: boolean } = {}): Promise<FastifyInstance> {
   const app: FastifyInstance = require("fastify")({
@@ -34,9 +48,10 @@ export async function buildApp(opts: { logger?: boolean } = {}): Promise<Fastify
   await app.register(cors, { exposedHeaders: ["Content-Disposition"] });
   await app.register(multipart, { limits: { fileSize: TAMANHO_MAX_BYTES, files: 1 } });
 
-  // Fotos: servidas estaticamente com nomes UUID (não adivinháveis).
+  // Fotos: servidas estaticamente com nomes UUID (não adivinháveis). A pasta
+  // tmp/ (o zip recebido na restauração das fotos) nunca é servida.
   await mkdir(env.UPLOADS_DIR, { recursive: true });
-  await app.register(fastifyStatic, { root: env.UPLOADS_DIR, prefix: "/uploads/" });
+  await app.register(fastifyStatic, { root: env.UPLOADS_DIR, prefix: "/uploads/", allowedPath: caminhoServido });
   await app.register(swagger, swaggerOptions);
   await app.register(swaggerUi, swaggerUiOptions);
 

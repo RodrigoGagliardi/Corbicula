@@ -32,7 +32,7 @@ Legenda: ✅ pronta · ◐ parcial · 🚧 rota com página "em construção"
 | 31 | Perfil do Usuário | ◐ nome, e-mail, senha e exclusão da conta; sem foto, tipo de meliponicultor nem bio (o schema não tem esses campos) |
 | 32 | Dados do Meliponário | ✅ |
 | 33 | Preferências | ◐ tema e frequência de inspeção; sem idioma, unidades, formato de data e notificações |
-| 34 | Exportar e restaurar dados | ◐ exportação CSV/JSON, backup completo, restauração do backup (13/12/2026) e fotos em zip (14/12/2026); sem Excel e PDF nem importar o zip de fotos |
+| 34 | Exportar e restaurar dados | ◐ exportação CSV/JSON, backup completo, restauração do backup (13/12/2026), fotos em zip e a restauração delas (14/12/2026); sem Excel e PDF |
 | 35 | Sincronização Offline | ✅ (12/11/2026; demonstração em `docs/demonstracao-offline.md`) |
 
 ```
@@ -1243,6 +1243,7 @@ MAND-005
 
 **Importar:**
 - Restaurar backup
+- Restaurar fotos (zip)
 - Importar parâmetros (templates)
 
 **Excluir:**
@@ -1268,9 +1269,16 @@ MAND-005
 >   do aparelho são conferidas de novo no banco local. Sem resposta do servidor (prazo de 300 s ou conexão
 >   caída), a tela avisa que o backup pode já ter sido restaurado e oferece baixar a cópia local para
 >   conferir. Regras em `docs/exportacao.md`.
+> - **Restaurar fotos (zip) (14/12/2026):** no mesmo cartão, abaixo do backup. Escolha do `.zip`
+>   (acima de 4 GB é recusado já na escolha) → nome e tamanho → "Restaurar fotos" → quantas entraram e
+>   a lista das que ficaram de fora (arquivo e motivo: registro não encontrado, mais de um registro igual,
+>   arquivo ausente, tipo ou tamanho inválido, corrompido), e quantas já faltavam quando o zip foi
+>   exportado. Desabilitado sem conexão. Só numa conta sem
+>   fotos (409 do servidor, mensagem na tela). Sem resposta do servidor (prazo de 30 min ou conexão
+>   caída), avisa que as fotos podem já ter sido restauradas. As fotos não vão para a cópia offline (como
+>   as demais fotos já enviadas). Regras de casamento em `docs/exportacao.md`.
 > - **Importar parâmetros:** na tela 18 (Templates de Parâmetros).
-> - Não feito: importar o zip de fotos numa conta restaurada, Excel, PDF; apagar todos os dados é a
->   exclusão da conta (tela 31).
+> - Não feito: Excel, PDF; apagar todos os dados é a exclusão da conta (tela 31).
 
 ---
 
