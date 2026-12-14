@@ -171,6 +171,12 @@ export const esperaDaTentativa = (falhasSeguidas: number) =>
 // "erro" (decisão do usuário): um bug não prende dados para sempre sem aviso.
 // Contados no máximo um por degrau de ESPERAS_MS: o 5º leva uns 4 minutos.
 export const MAX_FALHAS_SERVIDOR = 5;
+// Parada pelas MAX_FALHAS_SERVIDOR falhas, não por uma recusa: reenviar sem mudar
+// nada pode dar certo depois de o servidor ser corrigido ("Tentar de novo", tela 35).
+// Conflitos ficam de fora pelo estado; recusas, porque a operação para na falha
+// que chega ao limite e não é reenviada antes de uma decisão.
+export const paradaPorFalhaDoServidor = (op: OperacaoFila) =>
+  op.estado === "erro" && (op.falhasServidor ?? 0) >= MAX_FALHAS_SERVIDOR;
 export const MENSAGEM_FALHAS_SERVIDOR = `O servidor falhou ${MAX_FALHAS_SERVIDOR} vezes ao aplicar esta mudança (erro interno do servidor).`;
 
 export interface MudancasFila {

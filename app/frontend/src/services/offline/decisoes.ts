@@ -3,7 +3,7 @@ import type { AvaliacaoInput, ColoniaInput, ProducaoInput } from "../../types/ap
 import { ErroApi } from "../api/client";
 import { aplicarDecisao, lerFila, lerFotos, type BancoOffline, type MudancaLocal, type PlanoDecisao } from "./banco";
 import { bancoDoUsuario, novoId } from "./escrita";
-import { relacionadasDe } from "./fila";
+import { paradaPorFalhaDoServidor, relacionadasDe } from "./fila";
 import { camposDoAparelho, iguais } from "./juncao";
 import { podeEditar } from "../../utils/score";
 import { semRede } from "./leituraLocal";
@@ -23,7 +23,8 @@ import { validarEdicaoAvaliacao, validarEdicaoColonia, validarNovaAvaliacao, val
 
 // Decisões do usuário sobre operações paradas na fila (story 6, CAP-6):
 //  - conflito no mesmo campo: manter a versão do servidor, a do aparelho, ou editar;
-//  - recusa do servidor: editar ou descartar.
+//  - recusa do servidor: editar ou descartar;
+//  - parada pelas falhas do servidor: também tentar de novo (planoTentarDeNovo).
 // Cada decisão é um plano puro (planoServidor, planoAparelho, planoDescartar,
 // planoSubstituir) aplicado numa transação só (`aplicarDecisao`), seguido de uma
 // sincronização. Regras do autor (10/11/2026):
@@ -70,6 +71,21 @@ export function planoAparelho(op: OperacaoFila): PlanoDecisao {
     ...(op.servidor !== undefined && { base: linhaDoServidor(op.tipo, op.servidor) }),
   };
   return { ...vazio(), gravarOperacoes: [nova] };
+}
+
+// "Tentar de novo" (decisão do autor, 14/12/2026): volta a pendente, no mesmo
+// lugar da fila, com a contagem zerada; vale um ciclo novo de MAX_FALHAS_SERVIDOR
+// (fila.ts) tentativas com as esperas crescentes, e na última ela para de novo.
+// O servidor só confere o prazo de 7 dias ao editar uma avaliação
+// (avaliacoes.service): fora dele, reenviar a edição seria recusado. Criar e
+// excluir não têm prazo. `avaliacaoCriadaEm` é o createdAt da cópia local.
+export const reenvioPossivel = (op: OperacaoFila, avaliacaoCriadaEm?: string, agora: Date = new Date()) =>
+  paradaPorFalhaDoServidor(op) &&
+  !(op.tipo === "avaliacao" && op.operacao === "update" && avaliacaoCriadaEm !== undefined && !podeEditar(avaliacaoCriadaEm, agora));
+
+export function planoTentarDeNovo(op: OperacaoFila): PlanoDecisao {
+  const { ultimoErro: _e, falhasServidor: _f, falhaServidorEm: _fe, ...resto } = op;
+  return { ...vazio(), gravarOperacoes: [{ ...resto, estado: "pendente" }] };
 }
 
 export interface Dependentes {
@@ -175,6 +191,8 @@ export interface Pendencia {
   // Formulário de edição (com ?pendencia=) e detalhe do registro; null quando não há.
   rotaEdicao: string | null;
   rotaDetalhe: string | null;
+  // "Tentar de novo" (parada pelas falhas do servidor que o servidor ainda aceitaria).
+  podeTentarDeNovo: boolean;
   // O que sai junto ao escolher "Servidor" / "Descartar".
   seguintes: number;
   dependentes: { operacoes: number; fotos: number };
@@ -183,7 +201,7 @@ export interface Pendencia {
 const dataCurta = (iso: string | undefined) => (iso ? ` de ${new Date(iso).toLocaleDateString("pt-BR")}` : "");
 
 async function descrever(db: BancoOffline, fila: OperacaoFila[], fotos: FotoPendente[], op: OperacaoFila): Promise<Pendencia> {
-  const base = { op, seguintes: seguintesDoRegistro(fila, op).length };
+  const base = { op, seguintes: seguintesDoRegistro(fila, op).length, podeTentarDeNovo: paradaPorFalhaDoServidor(op) };
   const dep = dependentesDoDescarte(fila, fotos, op);
   const dependentes = { operacoes: dep.operacoes.length, fotos: dep.fotos.length };
   const editavel = op.operacao !== "delete";
@@ -203,6 +221,7 @@ async function descrever(db: BancoOffline, fila: OperacaoFila[], fotos: FotoPend
     const [a, c] = await Promise.all([db.get("avaliacoes", op.entidadeId), op.coloniaId ? db.get("colonias", op.coloniaId) : undefined]);
     return {
       ...base,
+      podeTentarDeNovo: reenvioPossivel(op, a?.createdAt),
       dependentes,
       rotulo: `Avaliação${dataCurta(a?.dataAvaliacao ?? (op.dados.dataAvaliacao as string | undefined))}${c ? ` · ${c.codigo}` : ""}`,
       // Fora da janela de 7 dias a edição não abre (nem o servidor aceitaria): resta descartar.
@@ -281,6 +300,17 @@ export async function manterAparelho(opId: string): Promise<void> {
   const { op } = await operacaoParada(db, opId);
   exigirConflito(op);
   await concluir(db, usuarioId, planoAparelho(op));
+}
+
+export async function tentarDeNovo(opId: string): Promise<void> {
+  const { db, usuarioId } = await contexto();
+  const { op } = await operacaoParada(db, opId);
+  if (!paradaPorFalhaDoServidor(op)) throw new ErroApi(409, "Esta pendência foi recusada pelo servidor: edite ou descarte.");
+  const avaliacao = op.tipo === "avaliacao" ? await db.get("avaliacoes", op.entidadeId) : undefined;
+  if (!reenvioPossivel(op, avaliacao?.createdAt)) {
+    throw new ErroApi(409, "Esta avaliação passou do prazo de 7 dias para edição: o servidor recusaria o reenvio. Resta descartá-la.");
+  }
+  await concluir(db, usuarioId, planoTentarDeNovo(op));
 }
 
 export async function descartarPendencia(opId: string): Promise<void> {
