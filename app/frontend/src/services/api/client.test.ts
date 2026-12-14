@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../store/auth";
-import { api, ErroApi, TIMEOUT_LONGO_MS, TIMEOUT_PADRAO_MS } from "./client";
+import { api, baixarArquivo, ErroApi, TIMEOUT_LONGO_MS, TIMEOUT_PADRAO_MS } from "./client";
 import { fotosApi, syncApi } from "./endpoints";
 
 // Prazo das requisições: sem resposta, vira o erro de conexão (status 0), que
@@ -87,5 +87,27 @@ describe("upload de foto", () => {
     const form = (fetchFoto.mock.calls[0] as unknown as [string, RequestInit])[1].body as FormData;
     expect([...form.keys()]).toEqual(["id", "coloniaId", "arquivo"]);
     expect(form.get("id")).toBe("f1");
+  });
+});
+
+describe("download de arquivo", () => {
+  it("conexão cai no meio do corpo: ErroApi status 0 em pt-BR, nada salvo", async () => {
+    // Corpo que falha depois de começar, como um zip cortado no meio.
+    const corpo = new ReadableStream<Uint8Array>({
+      start(controle) {
+        controle.enqueue(new Uint8Array([0x50, 0x4b]));
+        controle.error(new TypeError("network error"));
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(corpo, { status: 200 })));
+    const clique = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    try {
+      const erro = await baixarArquivo("/exportacao/fotos", "corbicula_fotos.zip").catch((e: unknown) => e);
+      expect(erro).toBeInstanceOf(ErroApi);
+      expect(erro).toMatchObject({ status: 0, message: "O download foi interrompido. Tente de novo." });
+      expect(clique).not.toHaveBeenCalled();
+    } finally {
+      clique.mockRestore();
+    }
   });
 });

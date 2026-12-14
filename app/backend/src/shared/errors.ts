@@ -10,6 +10,8 @@ function erroComCodigo(code: string, msg: string): Error {
 export const erroNaoEncontrado = (msg: string) => erroComCodigo("NOT_FOUND", msg);
 export const erroConflito = (msg: string) => erroComCodigo("CONFLICT", msg);
 export const erroRequisicao = (msg: string) => erroComCodigo("BAD_REQUEST", msg);
+// O error handler repassa o statusCode 4xx com a mensagem.
+export const erroGrandeDemais = (msg: string) => Object.assign(new Error(msg), { statusCode: 413 });
 
 // Id que não é UUID (ex.: GET /colonias/abc) chega ao Postgres e volta como
 // P2007 com o código 22P02 ("invalid input syntax for type uuid"). Para quem

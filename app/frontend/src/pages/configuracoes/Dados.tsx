@@ -49,8 +49,12 @@ const exportar = ({ recurso, formato }: { recurso: Recurso; formato: Formato }) 
 };
 
 export function Dados() {
+  const online = useOnline();
   const arquivo = useMutation({ mutationFn: exportar });
   const backup = useMutation({ mutationFn: exportacaoApi.backup });
+  const fotos = useMutation({ mutationFn: exportacaoApi.fotos });
+  // Fotos guardadas offline (aguardando envio ou paradas): ainda não estão no servidor.
+  const fotosSoNoAparelho = useSincronizacao((s) => s.fotosPendentes + s.fotosParadas);
   const baixando = (recurso: Recurso, formato: Formato) =>
     arquivo.isPending && arquivo.variables?.recurso === recurso && arquivo.variables.formato === formato;
 
@@ -72,15 +76,34 @@ export function Dados() {
             <div className="min-w-0">
               <h2 className="font-semibold text-foreground">Backup completo</h2>
               <p className="text-sm text-muted-foreground">
-                Um arquivo JSON com perfil, meliponário, parâmetros, colônias, avaliações, produções e o registro das fotos
-                (os arquivos de imagem não vão no backup).
+                Um arquivo JSON com perfil, meliponário, parâmetros, colônias, avaliações, produções e o registro das fotos.
+                As imagens vão à parte, num zip com uma pasta por colônia e o índice <code>fotos.json</code>, que liga cada
+                imagem ao registro.
               </p>
             </div>
           </div>
+          {fotosSoNoAparelho > 0 && (
+            <Aviso>
+              {fotosSoNoAparelho === 1
+                ? "1 foto ainda está só neste aparelho e fica de fora do zip até ser enviada ao servidor"
+                : `${contar(fotosSoNoAparelho, "foto", "fotos")} ainda estão só neste aparelho e ficam de fora do zip até serem enviadas ao servidor`}{" "}
+              (veja em{" "}
+              <Link to="/app/configuracoes/sync" className={CLASSE_LINK}>
+                Sincronização
+              </Link>
+              ).
+            </Aviso>
+          )}
           <MensagemErro erro={backup.error} />
-          <Botao onClick={() => backup.mutate()} carregando={backup.isPending}>
-            <Download className="size-4" aria-hidden /> Baixar backup (JSON)
-          </Botao>
+          <MensagemErro erro={fotos.error} />
+          <div className="flex flex-wrap gap-2">
+            <Botao onClick={() => backup.mutate()} carregando={backup.isPending} disabled={!online}>
+              <Download className="size-4" aria-hidden /> Baixar backup (JSON)
+            </Botao>
+            <Botao variante="secundario" onClick={() => fotos.mutate()} carregando={fotos.isPending} disabled={!online}>
+              <Download className="size-4" aria-hidden /> Fotos (zip)
+            </Botao>
+          </div>
         </Cartao>
 
         <RestaurarBackup />
@@ -133,7 +156,6 @@ export function Dados() {
             </Link>
             .
           </p>
-          <p>Ainda não disponível: fotos em zip.</p>
         </div>
       </div>
     </>

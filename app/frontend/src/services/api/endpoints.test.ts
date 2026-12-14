@@ -62,3 +62,44 @@ describe("exportacaoApi.restaurarBackup", () => {
     expect(JSON.parse(String(init.body))).toEqual(backup);
   });
 });
+
+describe("exportacaoApi.fotos", () => {
+  it("baixa GET /exportacao/fotos autenticado e salva com o nome enviado pelo servidor", async () => {
+    const zip = new Uint8Array([0x50, 0x4b, 0x05, 0x06, ...new Array<number>(18).fill(0)]);
+    fetchMock.mockImplementationOnce(
+      async () =>
+        new Response(zip, {
+          status: 200,
+          headers: { "Content-Type": "application/zip", "Content-Disposition": 'attachment; filename="corbicula_fotos_2026-12-14.zip"' },
+        })
+    );
+    const originais = { criar: URL.createObjectURL, revogar: URL.revokeObjectURL };
+    const criar = vi.fn((_b: Blob) => "blob:zip");
+    const revogar = vi.fn();
+    URL.createObjectURL = criar;
+    URL.revokeObjectURL = revogar;
+    const salvos: { nome: string; href: string }[] = [];
+    const clique = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      salvos.push({ nome: this.download, href: this.href });
+    });
+    try {
+      await exportacaoApi.fotos();
+      expect(urlPedida()).toBe(`${API_URL}/exportacao/fotos`);
+      expect(fetchMock.mock.calls[0]![1]).toMatchObject({ headers: { Authorization: "Bearer tok" } });
+      expect(salvos).toEqual([{ nome: "corbicula_fotos_2026-12-14.zip", href: "blob:zip" }]);
+      expect(new Uint8Array(await criar.mock.calls[0]![0].arrayBuffer())).toEqual(zip);
+      expect(revogar).toHaveBeenCalledWith("blob:zip");
+    } finally {
+      clique.mockRestore();
+      URL.createObjectURL = originais.criar;
+      URL.revokeObjectURL = originais.revogar;
+    }
+  });
+
+  it("413 do servidor: erro com a mensagem dele", async () => {
+    fetchMock.mockImplementationOnce(
+      async () => new Response(JSON.stringify({ error: "Fotos demais para um zip só: 70.000 arquivos, 3 GB." }), { status: 413 })
+    );
+    await expect(exportacaoApi.fotos()).rejects.toMatchObject({ status: 413, message: expect.stringMatching(/^Fotos demais/) });
+  });
+});

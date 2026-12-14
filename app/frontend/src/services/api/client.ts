@@ -98,7 +98,14 @@ export async function baixarArquivo(caminho: string, nomePadrao: string): Promis
     throw new ErroApi(res.status, dados?.error ?? `Erro ${res.status}`);
   }
   const nome = /filename="?([^";]+)"?/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? nomePadrao;
-  const url = URL.createObjectURL(await res.blob());
+  // A conexão pode cair no meio do corpo (zip grande): erro em pt-BR, não o TypeError do fetch.
+  let corpo: Blob;
+  try {
+    corpo = await res.blob();
+  } catch {
+    throw new ErroApi(0, "O download foi interrompido. Tente de novo.");
+  }
+  const url = URL.createObjectURL(corpo);
   const link = Object.assign(document.createElement("a"), { href: url, download: nome });
   link.click();
   URL.revokeObjectURL(url);
