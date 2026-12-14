@@ -1,4 +1,9 @@
+import { readFile, stat } from "node:fs/promises";
+import path from "node:path";
+import { Readable } from "node:stream";
 import { prisma } from "../../config/database";
+import { env } from "../../shared/env";
+import { erroGrandeDemais } from "../../shared/errors";
 import { parsearJson } from "../../shared/json";
 import { classeDoMotivo } from "../../shared/vocabularios";
 import { parsearDimensoes } from "../colonias/colonias.repository";
@@ -11,6 +16,7 @@ import type {
   ExportarHistoricoStatusInput,
   ExportarProducoesInput,
 } from "./exportacao.types";
+import { cabeNoZip, gerarZip, LIMITES_ZIP, tamanhoDoZip, type ArquivoZip } from "./zip";
 
 // Metodologia anexada a toda exportação JSON (e documentada em docs/exportacao.md),
 // para que o dataset seja interpretável e reprodutível fora do app.
@@ -374,6 +380,199 @@ async function backupCompleto(userId: string) {
   };
 }
 
+// ─── Fotos em zip ─────────────────────────────────────────────────────────────
+// As imagens de todas as fotos da conta (as mesmas do backup: pela colônia),
+// uma pasta por colônia, e o índice fotos.json que liga cada arquivo ao
+// registro, com o que uma restauração precisa para achar o registro numa conta
+// com ids novos (código da colônia, data da avaliação/colheita, nome do
+// parâmetro, produto). Arquivo que não está no disco fica de fora e vai para
+// `ausentes`. O zip sai em fluxo (zip.ts): um arquivo na memória por vez.
+
+export const INDICE_FOTOS = "fotos.json";
+
+const URL_UPLOADS = "/uploads/";
+
+// Mesma regra de fotos.service.ts (caminhoDaUrl): só dentro de UPLOADS_DIR.
+function caminhoNoDisco(url: string): string | null {
+  if (!url.startsWith(URL_UPLOADS)) return null;
+  const relativo = path.normalize(url.slice(URL_UPLOADS.length));
+  if (relativo.startsWith("..") || path.isAbsolute(relativo)) return null;
+  return path.join(env.UPLOADS_DIR, relativo);
+}
+
+// Trecho de nome legível e seguro em qualquer sistema: sem acentos, só letras,
+// dígitos, "_" e "-" (nada de "/", "\", "." nem caracteres de controle).
+function trechoSeguro(texto: string | null | undefined, padrao: string, max = 60): string {
+  const limpo = (texto ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^A-Za-z0-9_-]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, max)
+    .replace(/-+$/, "");
+  return limpo || padrao;
+}
+
+const extensao = (url: string) => {
+  const ext = path.extname(url).slice(1).toLowerCase();
+  return /^[a-z0-9]{1,5}$/.test(ext) ? ext : "bin";
+};
+
+const dia = (data: Date) => data.toISOString().slice(0, 10); // UTC, como nos CSVs
+
+type FotoDaConta = Awaited<ReturnType<typeof buscarFotosDaConta>>[number];
+
+function buscarFotosDaConta(userId: string) {
+  return prisma.foto.findMany({
+    where: { colonia: { userId } },
+    include: {
+      colonia: { select: { id: true, codigo: true } },
+      avaliacao: { select: { id: true, dataAvaliacao: true } },
+      avaliacaoParametro: { select: { id: true, parametro: { select: { id: true, nome: true } } } },
+      producao: { select: { id: true, dataColheita: true, tipoProduto: true } },
+    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+}
+
+// Data e nome do arquivo: `AAAA-MM-DD_tipo[_parâmetro|_produto]`.
+function descreverFoto(f: FotoDaConta): { data: Date; base: string } {
+  if (f.avaliacao) {
+    const parametro = f.avaliacaoParametro ? `_${trechoSeguro(f.avaliacaoParametro.parametro.nome, "parametro")}` : "";
+    return { data: f.avaliacao.dataAvaliacao, base: `${dia(f.avaliacao.dataAvaliacao)}_avaliacao${parametro}` };
+  }
+  if (f.producao) {
+    const produto = trechoSeguro(f.producao.tipoProduto, "produto");
+    return { data: f.producao.dataColheita, base: `${dia(f.producao.dataColheita)}_colheita_${produto}` };
+  }
+  return { data: f.createdAt, base: `${dia(f.createdAt)}_colonia` };
+}
+
+function registroDaFoto(f: FotoDaConta) {
+  return {
+    id: f.id,
+    legenda: f.legenda,
+    tamanhoKb: f.tamanhoKb,
+    createdAt: f.createdAt,
+    colonia: f.colonia ? { id: f.colonia.id, codigo: f.colonia.codigo } : null,
+    avaliacao: f.avaliacao ? { id: f.avaliacao.id, dataAvaliacao: f.avaliacao.dataAvaliacao } : null,
+    parametro: f.avaliacaoParametro
+      ? {
+          id: f.avaliacaoParametro.parametro.id,
+          nome: f.avaliacaoParametro.parametro.nome,
+          avaliacaoParametroId: f.avaliacaoParametro.id,
+        }
+      : null,
+    colheita: f.producao
+      ? { id: f.producao.id, dataColheita: f.producao.dataColheita, tipoProduto: f.producao.tipoProduto }
+      : null,
+  };
+}
+
+interface FotoNoZip {
+  foto: FotoDaConta;
+  arquivo: string;
+  data: Date;
+  caminho: string | null;
+  tamanho: number | null; // null = não está no disco
+}
+
+// Pasta da colônia + nome; repetidos (sem diferenciar maiúsculas) ganham -2, -3…
+function nomearArquivos(fotos: FotoDaConta[]): Omit<FotoNoZip, "tamanho">[] {
+  const descritas = fotos.map((foto) => ({ foto, pasta: trechoSeguro(foto.colonia?.codigo, "colonia"), ...descreverFoto(foto) }));
+  descritas.sort(
+    (a, b) =>
+      a.pasta.localeCompare(b.pasta) ||
+      a.data.getTime() - b.data.getTime() ||
+      a.foto.createdAt.getTime() - b.foto.createdAt.getTime() ||
+      a.foto.id.localeCompare(b.foto.id)
+  );
+
+  const usados = new Set<string>([INDICE_FOTOS]);
+  return descritas.map(({ foto, pasta, data, base }) => {
+    const ext = extensao(foto.url);
+    let arquivo = `${pasta}/${base}.${ext}`;
+    for (let n = 2; usados.has(arquivo.toLowerCase()); n++) arquivo = `${pasta}/${base}-${n}.${ext}`;
+    usados.add(arquivo.toLowerCase());
+    return { foto, arquivo, data, caminho: caminhoNoDisco(foto.url) };
+  });
+}
+
+async function tamanhoNoDisco(caminho: string | null): Promise<number | null> {
+  if (!caminho) return null;
+  try {
+    const s = await stat(caminho);
+    return s.isFile() ? s.size : null;
+  } catch {
+    return null;
+  }
+}
+
+const LOTE_STAT = 64;
+
+function indiceFotos(noZip: FotoNoZip[], ausentes: FotoNoZip[]): Buffer {
+  const indice = {
+    metadados: metadados("fotos", {}, noZip.length),
+    fotos: noZip.map((f) => ({ arquivo: f.arquivo, ...registroDaFoto(f.foto) })),
+    ausentes: ausentes.map((f) => ({ ...registroDaFoto(f.foto), url: f.foto.url })),
+  };
+  return Buffer.from(JSON.stringify(indice, null, 2), "utf8");
+}
+
+const formatarBytes = (bytes: number) => {
+  const gb = bytes / 1024 ** 3;
+  if (gb >= 1) return `${gb.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} GB`;
+  return `${Math.ceil(bytes / 1024 ** 2).toLocaleString("pt-BR")} MB`;
+};
+
+// Confere tudo antes de enviar o primeiro byte: acima dos limites do formato,
+// 413 e nada enviado. Devolve o fluxo do zip.
+async function zipFotos(userId: string): Promise<Readable> {
+  const nomeadas = nomearArquivos(await buscarFotosDaConta(userId));
+
+  const fotos: FotoNoZip[] = [];
+  for (let i = 0; i < nomeadas.length; i += LOTE_STAT) {
+    const lote = nomeadas.slice(i, i + LOTE_STAT);
+    const tamanhos = await Promise.all(lote.map((f) => tamanhoNoDisco(f.caminho)));
+    lote.forEach((f, j) => fotos.push({ ...f, tamanho: tamanhos[j]! }));
+  }
+  const presentes = fotos.filter((f) => f.tamanho !== null);
+  const ausentes = fotos.filter((f) => f.tamanho === null);
+
+  const entradas = [
+    ...presentes.map((f) => ({ nome: f.arquivo, tamanho: f.tamanho! })),
+    { nome: INDICE_FOTOS, tamanho: indiceFotos(presentes, ausentes).length },
+  ];
+  if (!cabeNoZip(entradas)) {
+    throw erroGrandeDemais(
+      `Fotos demais para um zip só: ${entradas.length.toLocaleString("pt-BR")} arquivos, ` +
+        `${formatarBytes(tamanhoDoZip(entradas))}. O formato aceita até ` +
+        `${LIMITES_ZIP.arquivos.toLocaleString("pt-BR")} arquivos e ${formatarBytes(LIMITES_ZIP.bytes)}.`
+    );
+  }
+
+  // Um arquivo que sumir entre a conferência e a leitura também vai para `ausentes`
+  // (o índice é o último arquivo do zip justamente para poder listá-lo).
+  async function* arquivos(): AsyncGenerator<ArquivoZip> {
+    const lidos: FotoNoZip[] = [];
+    for (const f of presentes) {
+      let conteudo: Buffer;
+      try {
+        conteudo = await readFile(f.caminho!);
+      } catch {
+        ausentes.push(f);
+        continue;
+      }
+      lidos.push(f);
+      yield { nome: f.arquivo, conteudo, data: f.data };
+    }
+    yield { nome: INDICE_FOTOS, conteudo: indiceFotos(lidos, ausentes), data: new Date() };
+  }
+
+  return Readable.from(gerarZip(arquivos()), { objectMode: false });
+}
+
 export const exportacaoService = {
   linhasColonias,
   linhasAvaliacoes,
@@ -381,4 +580,5 @@ export const exportacaoService = {
   linhasHistoricoStatus,
   protocolos,
   backupCompleto,
+  zipFotos,
 };

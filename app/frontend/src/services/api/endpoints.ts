@@ -151,6 +151,9 @@ export const exportacaoApi = {
     baixarArquivo(`/exportacao/colonias?formato=${formato}`, `corbicula_colonias.${formato}`),
   // Todos os dados do usuário em um JSON (sem os arquivos de fotos, só as URLs).
   backup: () => baixarArquivo("/exportacao/backup", "corbicula_backup.json"),
+  // As imagens de todas as fotos já enviadas ao servidor, uma pasta por colônia,
+  // com o índice fotos.json (413 acima dos limites do formato zip).
+  fotos: () => baixarArquivo("/exportacao/fotos", "corbicula_fotos.zip"),
   // Restaura o backup (o próprio arquivo lido) numa conta sem colônias, avaliações
   // nem colheitas. Prazo bem acima do pior caso do servidor (envio de até 50 MB,
   // validação, espera e transação de até 120 s).

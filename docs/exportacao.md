@@ -21,6 +21,7 @@ os dados do usuário autenticado. Respostas vêm como anexo
 | `GET /exportacao/historico-status` | `formato`, `coloniaId`, `desde`, `ate` (pela data percebida) | Uma linha por mudança de status de colônia |
 | `GET /exportacao/protocolos` | — (só JSON) | Os protocolos de avaliação: parâmetros e critérios aplicados, hash e template de origem |
 | `GET /exportacao/backup` | — | JSON estruturado com todos os dados do usuário |
+| `GET /exportacao/fotos` | — | Zip com as imagens de todas as fotos e o índice `fotos.json` — ver "fotos (zip)" |
 | `POST /exportacao/backup/importar` | — (body: o arquivo do backup, até 50 MB) | Restaura o backup numa conta sem colônias, avaliações nem colheitas — ver "Restaurar o backup" |
 | `GET /parametros/exportar` | — | Os parâmetros de avaliação (critérios + critérios por espécie), reimportáveis — ver abaixo |
 
@@ -216,8 +217,75 @@ Vazio = sem clima, ou avaliação anterior a 06/11/2026.
 `metadados`, `usuario` (sem senha, com meliponário), `parametros` (com critérios
 por espécie), `colonias`, `avaliacoes` (com parâmetros), `producoes`, `fotos`
 (metadados + `url`), `historicoStatus` e `protocolos`. Os campos que o banco guarda como JSON em texto já saem
-convertidos em objeto. Os arquivos de imagem **não** entram no JSON (a
-exportação em zip ainda está pendente).
+convertidos em objeto. Os arquivos de imagem **não** entram no JSON: vêm à
+parte, em `GET /exportacao/fotos` (abaixo).
+
+### fotos (zip)
+
+`GET /exportacao/fotos` gera `corbicula_fotos_<AAAA-MM-DD>.zip` com as imagens
+de **todas** as fotos da conta que já estão no servidor (as mesmas do `fotos` do
+backup), como foram enviadas, sem recompressão (método *store*). Fotos que ainda
+estão só no aparelho (não sincronizadas) não entram: a tela avisa quantas.
+
+```
+corbicula_fotos_2026-12-14.zip
+├── TETRANGU-001/
+│   ├── 2026-03-15_avaliacao.jpg
+│   ├── 2026-03-15_avaliacao_Fluxo-de-entrada.jpg
+│   ├── 2026-03-15_avaliacao_Fluxo-de-entrada-2.jpg
+│   ├── 2026-04-02_colheita_mel.jpg
+│   └── 2026-11-20_colonia.jpg
+└── fotos.json
+```
+
+- **Uma pasta por colônia**, com o código dela.
+- **Nome do arquivo:** `AAAA-MM-DD_tipo[_parâmetro|_produto].<ext>`. `tipo` =
+  `avaliacao` (data da avaliação; com o nome do parâmetro quando a foto é de um
+  parâmetro avaliado), `colheita` (data da colheita e o produto) ou `colonia`
+  (foto só da colônia; data do envio). Datas em UTC, como nos CSVs. Os nomes
+  saem sem acentos e só com letras, dígitos, `_` e `-` (`População` →
+  `Populacao`); repetidos ganham `-2`, `-3`…. Dentro da pasta, as fotos são
+  ordenadas pela data do nome (avaliação, colheita ou envio) e, na mesma data,
+  pelo momento do envio: o primeiro enviado fica sem sufixo. A extensão é a do
+  arquivo guardado (`jpg`, `png` ou `webp`; `bin` se o tipo não for reconhecido).
+- **Arquivo que não está no servidor** (registro sem o arquivo no disco) fica de
+  fora e é listado em `ausentes`; a exportação não falha por isso.
+- **Limites do formato** (zip sem ZIP64): até 65 535 arquivos e 4 GB no total.
+  Acima, 413 *"Fotos demais para um zip só: …"*, sem enviar nada.
+
+`fotos.json`, o último arquivo do zip, liga cada imagem ao registro e traz o que
+uma restauração das fotos precisa para achar o registro numa conta com ids novos
+(código da colônia, data da avaliação ou da colheita, nome do parâmetro, produto):
+
+```json
+{
+  "metadados": { "fonte": "Corbicula", "recurso": "fotos", "totalRegistros": 1, "...": "..." },
+  "fotos": [
+    {
+      "arquivo": "TETRANGU-001/2026-03-15_avaliacao_Fluxo-de-entrada.jpg",
+      "id": "…", "legenda": null, "tamanhoKb": 184, "createdAt": "2026-03-15T10:12:00.000Z",
+      "colonia": { "id": "…", "codigo": "TETRANGU-001" },
+      "avaliacao": { "id": "…", "dataAvaliacao": "2026-03-15T10:00:00.000Z" },
+      "parametro": { "id": "…", "nome": "Fluxo de entrada", "avaliacaoParametroId": "…" },
+      "colheita": null
+    }
+  ],
+  "ausentes": []
+}
+```
+
+| Campo | Descrição |
+|-------|-----------|
+| `arquivo` | Caminho da imagem dentro do zip |
+| `id` / `legenda` / `tamanhoKb` / `createdAt` | Do registro da foto (o `id` é o mesmo do `fotos` do backup) |
+| `colonia` | `{ id, codigo }` |
+| `avaliacao` | `{ id, dataAvaliacao }`, ou `null` (foto que não é de avaliação) |
+| `parametro` | `{ id, nome, avaliacaoParametroId }`: o parâmetro (id do parâmetro e o do parâmetro avaliado), ou `null` |
+| `colheita` | `{ id, dataColheita, tipoProduto }`, ou `null` |
+
+`ausentes` tem os mesmos campos, sem `arquivo` e com a `url` do registro.
+`metadados.totalRegistros` conta as fotos que entraram no zip. Importar o zip
+numa conta restaurada ainda não existe.
 
 ### Restaurar o backup
 
@@ -256,6 +324,8 @@ uma carga completa da cópia local).
   gravados como vieram.
 - **Meliponário:** o da conta é mantido; sem ele, entra o do backup.
 - **Fotos** não entram (os arquivos não estão no JSON); o resumo diz quantas.
+  As imagens podem ser baixadas da conta antiga em `GET /exportacao/fotos`, mas
+  ainda não há como importá-las.
 - Alertas resolvidos e preferências não estão no backup. E-mail, nome e senha da
   conta nunca mudam.
 
