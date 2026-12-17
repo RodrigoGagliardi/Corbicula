@@ -766,6 +766,23 @@ describe("restaurar backup", () => {
     expect(avaliados).toHaveLength(2);
   });
 
+  it("conta com parâmetros: os criados vão para o fim, na ordem do backup, sem mexer na ordem dos dela", async () => {
+    const { api: destino } = await contaVazia();
+    const criterios = { criterioBom: "b", criterioMedio: "m", criterioRuim: "r" };
+    const fluxo = await destino.post("/parametros", { nome: "Fluxo de campeiras", ordem: 2, ...criterios });
+    const meu = await destino.post("/parametros", { nome: "parametro 3", ordem: 5, ...criterios });
+    expect(meu.body.ordem).toBe(5);
+    const ordemNoBackup = (nome: string) => backup.parametros.find((p: Registro) => p.nome === nome).ordem;
+    expect(ordemNoBackup("Parâmetro 1")).toBeLessThan(ordemNoBackup("Parâmetro 2"));
+
+    const res = await importar(destino, backup);
+    expect(res.body.parametros).toMatchObject({ criados: ["Parâmetro 1", "Parâmetro 2"], existentes: ["parametro 3"] });
+
+    const ordens = Object.fromEntries((await destino.get("/parametros")).body.map((p: Registro) => [p.nome, p.ordem]));
+    expect(ordens).toEqual({ "Fluxo de campeiras": 2, "parametro 3": 5, "Parâmetro 1": 6, "Parâmetro 2": 7 });
+    expect((await destino.get(`/parametros/${fluxo.body.id}`)).body.ordem).toBe(2);
+  });
+
   it("parâmetro da conta desativado e ativo no backup: reativado", async () => {
     const { api: destino } = await contaVazia();
     const meu = await destino.post("/parametros", { nome: "parametro 1", criterioBom: "b", criterioMedio: "m", criterioRuim: "r" });

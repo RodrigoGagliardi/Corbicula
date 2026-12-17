@@ -11,7 +11,9 @@ function respostaOpenMeteo(horaIso: string, temp: number, umid: number, code: nu
     ok: true,
     json: async () => ({
       hourly: {
-        time: [`${hora.slice(0, 11)}09:00`, `${hora}:00`],
+        // Hora de outro dia antes da procurada: nunca coincide com ela (antes era 09:00 do mesmo dia,
+        // e o teste da Forecast falhava quando rodava entre 10h e 11h UTC).
+        time: ["2000-01-01T00:00", `${hora}:00`],
         temperature_2m: [0, temp],
         relative_humidity_2m: [0, umid],
         weather_code: [0, code],

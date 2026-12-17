@@ -313,6 +313,25 @@ export async function tentarDeNovo(opId: string): Promise<void> {
   await concluir(db, usuarioId, planoTentarDeNovo(op));
 }
 
+// "Tentar todas de novo": das operações que a tela mostrou (`opIds`), as paradas
+// pelas falhas do servidor que o "Tentar de novo" individual aceitaria
+// (`reenvioPossivel`), de volta à fila numa transação e numa sincronização só.
+// Nada que o usuário não viu é reenviado (como o "Resolver todos" dos alertas);
+// as outras paradas não mudam. Devolve quantas voltaram.
+export async function tentarTodasDeNovo(opIds: readonly string[]): Promise<number> {
+  const { db, usuarioId } = await contexto();
+  const vistas = new Set(opIds);
+  const retentaveis: OperacaoFila[] = [];
+  for (const op of porOrdem(await lerFila(db))) {
+    if (!vistas.has(op.id) || !paradaPorFalhaDoServidor(op)) continue;
+    const avaliacao = op.tipo === "avaliacao" ? await db.get("avaliacoes", op.entidadeId) : undefined;
+    if (reenvioPossivel(op, avaliacao?.createdAt)) retentaveis.push(op);
+  }
+  if (!retentaveis.length) throw new ErroApi(404, "Nenhuma mudança parada pelas falhas do servidor para tentar de novo.");
+  await concluir(db, usuarioId, { ...vazio(), gravarOperacoes: retentaveis.flatMap((op) => planoTentarDeNovo(op).gravarOperacoes) });
+  return retentaveis.length;
+}
+
 export async function descartarPendencia(opId: string): Promise<void> {
   const { db, usuarioId } = await contexto();
   const { fila, op } = await operacaoParada(db, opId);
