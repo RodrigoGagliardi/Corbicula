@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { descartarPendencia, listarPendencias, manterAparelho, manterServidor, tentarDeNovo, type Pendencia } from "../../services/offline/decisoes";
+import { descartarPendencia, listarPendencias, manterAparelho, manterServidor, tentarDeNovo, tentarTodasDeNovo, type Pendencia } from "../../services/offline/decisoes";
 import type { OperacaoFila } from "../../services/offline/tipos";
 import { formatarValorCampo, rotuloCampo } from "../../utils/pendencias";
 import { listarFila } from "../../services/offline/decisoes";
@@ -20,6 +20,7 @@ vi.mock("../../services/offline/decisoes", () => ({
   manterAparelho: vi.fn(async () => undefined),
   descartarPendencia: vi.fn(async () => undefined),
   tentarDeNovo: vi.fn(async () => undefined),
+  tentarTodasDeNovo: vi.fn(async () => 2),
 }));
 vi.mock("../../services/offline/banco", () => ({ indexedDbDisponivel: () => false, abrirBanco: vi.fn(), lerMeta: vi.fn() }));
 vi.mock("../../services/offline/sincronizacao", () => ({ sincronizar: vi.fn(async () => ({})) }));
@@ -176,6 +177,52 @@ describe("Sincronização: pendências", () => {
     expect(screen.getByText(/não pode mais ser editada \(prazo de 7 dias\); resta descartá-la\./)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Tentar de novo" })).not.toBeInTheDocument();
     expect(screen.queryByText(/Se o problema do servidor já foi resolvido/)).not.toBeInTheDocument();
+  });
+
+  it("várias paradas pelas falhas do servidor: tentar todas de novo, sem confirmação", async () => {
+    const falha = (id: string, parcial: Partial<OperacaoFila> = {}) =>
+      op({ id, estado: "erro", falhasServidor: 5, ultimoErro: "O servidor falhou 5 vezes", ...parcial });
+    vi.mocked(listarPendencias).mockResolvedValue([
+      pendencia({ op: falha("op1"), podeTentarDeNovo: true }),
+      pendencia({ op: falha("op2", { operacao: "delete" }), rotaEdicao: null, podeTentarDeNovo: true }),
+      // Edição de avaliação fora do prazo e recusa comum não entram na conta.
+      pendencia({ op: falha("op3", { tipo: "avaliacao" }), rotaEdicao: null }),
+      pendencia({ op: op({ id: "op4", estado: "erro", falhasServidor: 3, ultimoErro: "Recusada" }) }),
+    ]);
+    renderizar();
+    expect(await screen.findByText(/2 mudanças paradas por falhas do servidor podem ser tentadas de novo/)).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Tentar de novo" })).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Tentar todas de novo" }));
+    // Só as que a tela mostrou e que o botão individual aceitaria.
+    await waitFor(() => expect(tentarTodasDeNovo).toHaveBeenCalledWith(["op1", "op2"], expect.anything()));
+    expect(confirmar).not.toHaveBeenCalled();
+  });
+
+  it("falha do 'Tentar todas de novo': o erro continua visível mesmo que a releitura deixe menos de duas", async () => {
+    const falha = (id: string) => op({ id, estado: "erro", falhasServidor: 5, ultimoErro: "O servidor falhou 5 vezes" });
+    vi.mocked(listarPendencias)
+      .mockResolvedValueOnce([pendencia({ op: falha("op1"), podeTentarDeNovo: true }), pendencia({ op: falha("op2"), podeTentarDeNovo: true })])
+      .mockResolvedValue([]);
+    vi.mocked(tentarTodasDeNovo).mockRejectedValueOnce(new Error("Nenhuma mudança parada pelas falhas do servidor para tentar de novo."));
+    renderizar();
+    fireEvent.click(await screen.findByRole("button", { name: "Tentar todas de novo" }));
+    // A releitura troca o cartão pelo aviso sozinho: o nó do alerta muda, o texto fica.
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Tentar todas de novo" })).not.toBeInTheDocument();
+      expect(screen.getByText("Nenhuma mudança esperando decisão.")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Algo deu errado. Tente novamente.");
+  });
+
+  it("uma só parada pelas falhas do servidor: sem 'Tentar todas de novo'", async () => {
+    vi.mocked(listarPendencias).mockResolvedValue([
+      pendencia({ op: op({ estado: "erro", falhasServidor: 5, ultimoErro: "O servidor falhou 5 vezes" }), podeTentarDeNovo: true }),
+      pendencia({ op: op({ id: "op2", tipo: "avaliacao", estado: "erro", falhasServidor: 5, ultimoErro: "O servidor falhou 5 vezes" }), rotaEdicao: null }),
+    ]);
+    renderizar();
+    expect(await screen.findByRole("button", { name: "Tentar de novo" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Tentar todas de novo" })).not.toBeInTheDocument();
   });
 
   it("cancelar a confirmação não decide nada", async () => {

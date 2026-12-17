@@ -1308,6 +1308,10 @@ MAND-005
 >   vez (no máximo uma falha por degrau da espera crescente); na 5ª ela para de novo com o mesmo aviso. Recusas comuns,
 >   conflitos e a edição de uma avaliação que passou do prazo de 7 dias não têm essa ação, porque o servidor recusaria o
 >   reenvio (o prazo só vale para editar: criar e excluir uma avaliação podem ser tentados de novo).
+> - **"Tentar todas de novo"** (17/12/2026): com duas ou mais mudanças que teriam "Tentar de novo", um aviso no topo das
+>   Pendências devolve todas à fila de uma vez (mesma regra e mesmo efeito do botão individual, numa sincronização só).
+>   Só as que estavam na tela são reenviadas; as outras pendências não mudam. Sem confirmação. Enquanto uma decisão
+>   está em andamento, as outras ações das pendências ficam desabilitadas.
 > - **"Editar manualmente"** (08/12/2026) abre o formulário de colônia, avaliação ou colheita com `?pendencia=`.
 >   A nota do topo ("Você está resolvendo uma pendência…") traz, num conflito, a mesma tabela desta tela
 >   (Campo / Neste aparelho / No servidor, mesmos rótulos e valores legíveis) só com os campos em conflito, e,
