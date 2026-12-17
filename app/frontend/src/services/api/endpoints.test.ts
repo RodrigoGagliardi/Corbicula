@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../store/auth";
-import { API_URL } from "./client";
+import { API_URL, ErroApi, MSG_ABA_BLOQUEADA } from "./client";
 import { alertasApi, exportacaoApi, syncApi } from "./endpoints";
 
 // Contrato com o backend (GET /sync/alteracoes?desde=, app/backend/src/modules/sync).
@@ -78,43 +78,108 @@ describe("exportacaoApi.restaurarFotos", () => {
   });
 });
 
-describe("exportacaoApi.fotos", () => {
-  it("baixa GET /exportacao/fotos autenticado e salva com o nome enviado pelo servidor", async () => {
-    const zip = new Uint8Array([0x50, 0x4b, 0x05, 0x06, ...new Array<number>(18).fill(0)]);
-    fetchMock.mockImplementationOnce(
-      async () =>
-        new Response(zip, {
-          status: 200,
-          headers: { "Content-Type": "application/zip", "Content-Disposition": 'attachment; filename="corbicula_fotos_2026-12-14.zip"' },
-        })
-    );
-    const originais = { criar: URL.createObjectURL, revogar: URL.revokeObjectURL };
-    const criar = vi.fn((_b: Blob) => "blob:zip");
-    const revogar = vi.fn();
-    URL.createObjectURL = criar;
-    URL.revokeObjectURL = revogar;
-    const salvos: { nome: string; href: string }[] = [];
-    const clique = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
-      salvos.push({ nome: this.download, href: this.href });
+describe("exportações por link de uso único", () => {
+  // window.open: guarda o que seria aberto, sem navegar; `bloquear` imita o
+  // bloqueador de pop-ups (o navegador devolve null).
+  function capturarAberturas({ bloquear = false } = {}) {
+    const abertos: { href: string; target: string; aba: { opener: unknown } | null }[] = [];
+    const abrir = vi.spyOn(window, "open").mockImplementation((href, target) => {
+      const aba = bloquear ? null : { opener: window as unknown };
+      abertos.push({ href: String(href), target: String(target), aba });
+      return aba as unknown as Window | null;
     });
+    return { abertos, restaurar: () => abrir.mockRestore() };
+  }
+
+  const responderLink = (url: string) =>
+    fetchMock.mockImplementationOnce(
+      async () => new Response(JSON.stringify({ url, expiraEm: "2026-12-17T12:01:00.000Z" }), { status: 200 })
+    );
+
+  it("fotos: pede o link com login e o abre numa aba nova; o arquivo não passa pela memória do app", async () => {
+    responderLink("/exportacao/fotos?download=a.b.c");
+    const criarBlob = vi.spyOn(URL, "createObjectURL");
+    const blob = vi.spyOn(Response.prototype, "blob");
+    const { abertos, restaurar } = capturarAberturas();
     try {
       await exportacaoApi.fotos();
-      expect(urlPedida()).toBe(`${API_URL}/exportacao/fotos`);
-      expect(fetchMock.mock.calls[0]![1]).toMatchObject({ headers: { Authorization: "Bearer tok" } });
-      expect(salvos).toEqual([{ nome: "corbicula_fotos_2026-12-14.zip", href: "blob:zip" }]);
-      expect(new Uint8Array(await criar.mock.calls[0]![0].arrayBuffer())).toEqual(zip);
-      expect(revogar).toHaveBeenCalledWith("blob:zip");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(urlPedida()).toBe(`${API_URL}/exportacao/link`);
+      const init = fetchMock.mock.calls[0]![1]!;
+      expect(init).toMatchObject({ method: "POST", headers: { Authorization: "Bearer tok" } });
+      expect(JSON.parse(String(init.body))).toEqual({ caminho: "/exportacao/fotos" });
+      // Aba nova, sem acesso de volta ao app (opener anulado).
+      expect(abertos).toEqual([{ href: `${API_URL}/exportacao/fotos?download=a.b.c`, target: "_blank", aba: { opener: null } }]);
+      expect(blob).not.toHaveBeenCalled();
+      expect(criarBlob).not.toHaveBeenCalled();
     } finally {
-      clique.mockRestore();
-      URL.createObjectURL = originais.criar;
-      URL.revokeObjectURL = originais.revogar;
+      restaurar();
+      blob.mockRestore();
+      criarBlob.mockRestore();
     }
   });
 
-  it("413 do servidor: erro com a mensagem dele", async () => {
+  it("cada exportação pede o link do próprio caminho, com a consulta exata", async () => {
+    const comToken = (caminho: string) => `${caminho}${caminho.includes("?") ? "&" : "?"}download=t`;
+    const { abertos, restaurar } = capturarAberturas();
+    const casos: [() => Promise<void>, string][] = [
+      [() => exportacaoApi.backup(), "/exportacao/backup"],
+      [() => exportacaoApi.colonias("json"), "/exportacao/colonias?formato=json"],
+      [
+        () => exportacaoApi.avaliacoes({ coloniaId: "c1", parametroId: "p1", classificacao: "ruim", desde: "2026-01-01" }, "csv"),
+        "/exportacao/avaliacoes?coloniaId=c1&desde=2026-01-01&formato=csv",
+      ],
+      [() => exportacaoApi.producoes({ tipoProduto: "mel" }, "json"), "/exportacao/producoes?tipoProduto=mel&formato=json"],
+    ];
+    try {
+      for (const [baixar, caminho] of casos) {
+        fetchMock.mockClear();
+        responderLink(comToken(caminho));
+        await baixar();
+        expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body))).toEqual({ caminho });
+      }
+      expect(abertos.map((a) => a.href)).toEqual(casos.map(([, c]) => `${API_URL}${comToken(c)}`));
+    } finally {
+      restaurar();
+    }
+  });
+
+  it("falha ao pedir o link: erro com a mensagem do servidor e nada aberto", async () => {
     fetchMock.mockImplementationOnce(
-      async () => new Response(JSON.stringify({ error: "Fotos demais para um zip só: 70.000 arquivos, 3 GB." }), { status: 413 })
+      async () => new Response(JSON.stringify({ error: "Este endereço não pode ser baixado por link." }), { status: 400 })
     );
-    await expect(exportacaoApi.fotos()).rejects.toMatchObject({ status: 413, message: expect.stringMatching(/^Fotos demais/) });
+    const { abertos, restaurar } = capturarAberturas();
+    try {
+      await expect(exportacaoApi.fotos()).rejects.toMatchObject({ status: 400, message: "Este endereço não pode ser baixado por link." });
+      expect(abertos).toEqual([]);
+    } finally {
+      restaurar();
+    }
+  });
+
+  it("aba bloqueada pelo navegador: erro em pt-BR pedindo para permitir pop-ups", async () => {
+    responderLink("/exportacao/fotos?download=a.b.c");
+    const { abertos, restaurar } = capturarAberturas({ bloquear: true });
+    try {
+      const erro = await exportacaoApi.fotos().catch((e: unknown) => e);
+      expect(erro).toBeInstanceOf(ErroApi);
+      expect(erro).toMatchObject({ status: 0, message: MSG_ABA_BLOQUEADA });
+      expect(abertos).toHaveLength(1);
+    } finally {
+      restaurar();
+    }
+  });
+
+  it("sem conexão: ErroApi status 0 e nada aberto", async () => {
+    fetchMock.mockImplementationOnce(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    const { abertos, restaurar } = capturarAberturas();
+    try {
+      await expect(exportacaoApi.backup()).rejects.toMatchObject({ status: 0 });
+      expect(abertos).toEqual([]);
+    } finally {
+      restaurar();
+    }
   });
 });

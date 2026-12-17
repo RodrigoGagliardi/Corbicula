@@ -111,6 +111,7 @@ Service Worker e Background Sync exigem contexto seguro (HTTPS ou `localhost`). 
 2. No Chrome do computador, abra `chrome://inspect/#devices` → **Port forwarding**.
 3. Encaminhe a porta `4173` → `localhost:4173` e a porta `3000` → `localhost:3000`.
 4. No celular, abra `http://localhost:4173` e siga o roteiro, usando o modo avião no lugar do DevTools. O encaminhamento usa o cabo USB, então o modo avião corta a rede do celular sem cortar o acesso ao computador.
+5. **Download das exportações (desde 17/12/2026):** online, no navegador e também com o app instalado, abra **Configurações → Exportar e restaurar dados** (tela 34) e baixe o **Fotos (zip)** e o **Baixar backup (JSON)**. Esperado: abre uma aba nova, o arquivo é salvo (confira o tamanho nos downloads) e nada trava; a aba pode fechar sozinha ou ficar aberta, vazia. Se o navegador bloquear a aba, o app mostra "O navegador bloqueou a aba do download. Permita pop-ups para este site e tente de novo." Regras em `docs/exportacao.md` ("Baixar por link").
 
 ## Limites conhecidos
 

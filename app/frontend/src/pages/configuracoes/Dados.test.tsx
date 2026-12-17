@@ -125,11 +125,13 @@ describe("Fotos em zip", () => {
     expect(screen.getByRole("button", { name: "Baixar backup (JSON)" })).toBeDisabled();
   });
 
-  it("erro do servidor (413): mostra a mensagem", async () => {
-    vi.mocked(exportacaoApi.fotos).mockRejectedValueOnce(new ErroApi(413, "Fotos demais para um zip só: 70.000 arquivos, 3 GB."));
+  // Erros do próprio download (ex.: 413 do zip) aparecem na aba aberta; na tela,
+  // só os do pedido do link.
+  it("falha ao pedir o link (sem conexão com o servidor): mostra a mensagem", async () => {
+    vi.mocked(exportacaoApi.fotos).mockRejectedValueOnce(new ErroApi(0, "Sem conexão com o servidor."));
     renderizar();
     fireEvent.click(botaoZip());
-    expect(await screen.findByText(/Fotos demais para um zip só/)).toBeInTheDocument();
+    expect(await screen.findByText("Sem conexão com o servidor.")).toBeInTheDocument();
   });
 });
 

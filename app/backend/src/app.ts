@@ -15,6 +15,7 @@ import { authRoutes } from "./modules/auth/auth.routes";
 import { historicoAvaliacoesRoutes } from "./modules/avaliacoes/avaliacoes.routes";
 import { coloniasRoutes } from "./modules/colonias/colonias.routes";
 import { especiesRoutes } from "./modules/especies/especies.routes";
+import { ehRequisicaoPorLink, serializarRequisicao } from "./modules/exportacao/exportacao.link";
 import { exportacaoRoutes } from "./modules/exportacao/exportacao.routes";
 import { fotosRoutes } from "./modules/fotos/fotos.routes";
 import { TAMANHO_MAX_BYTES } from "./modules/fotos/fotos.types";
@@ -38,10 +39,61 @@ export function caminhoServido(caminho: string): boolean {
   return partes[0]?.toLowerCase() !== "tmp";
 }
 
+interface RespostaErro {
+  status: number;
+  corpo: { error: string; detalhes?: { campo: string; mensagem: string }[] };
+}
+
+// Status e corpo de cada erro (códigos de shared/errors.ts, Zod, Fastify).
+function respostaDoErro(error: Error, request: FastifyRequest): RespostaErro {
+  if (error instanceof ZodError) {
+    return {
+      status: 400,
+      corpo: {
+        error: "Dados inválidos",
+        detalhes: error.issues.map((e) => ({
+          campo: e.path.join("."),
+          mensagem: e.message,
+        })),
+      },
+    };
+  }
+
+  if (ehUuidInvalido(error)) return { status: 404, corpo: { error: "Registro não encontrado" } };
+
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === "CONFLICT") return { status: 409, corpo: { error: error.message } };
+  if (code === "UNAUTHORIZED") return { status: 401, corpo: { error: error.message } };
+  if (code === "NOT_FOUND") return { status: 404, corpo: { error: error.message } };
+  if (code === "BAD_REQUEST") return { status: 400, corpo: { error: error.message } };
+
+  // Corpo acima do bodyLimit da rota (padrão 1 MiB; restaurar backup, 50 MB).
+  if (code === "FST_ERR_CTP_BODY_TOO_LARGE") {
+    const bytes = request.routeOptions.bodyLimit ?? 1024 * 1024;
+    const limite =
+      bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${Math.round(bytes / (1024 * 1024))} MB`;
+    return { status: 413, corpo: { error: `Conteúdo grande demais: o limite é ${limite}.` } };
+  }
+
+  // Erros do próprio Fastify/plugins (JSON malformado, arquivo grande demais etc.)
+  const statusCode = (error as { statusCode?: number }).statusCode;
+  if (statusCode !== undefined && statusCode >= 400 && statusCode < 500) {
+    return { status: statusCode, corpo: { error: error.message } };
+  }
+
+  return { status: 500, corpo: { error: "Erro interno do servidor" } };
+}
+
+// Opções do logger do app. O serializador de req tira do log o token dos links
+// de download (?download=); exportado para o teste usar exatamente estas opções.
+export function opcoesLogger() {
+  return { transport: { target: "pino-pretty" }, serializers: { req: serializarRequisicao } };
+}
+
 // Monta a aplicação sem abrir porta — usado pelo server.ts e pelos testes (app.inject).
 export async function buildApp(opts: { logger?: boolean } = {}): Promise<FastifyInstance> {
   const app: FastifyInstance = require("fastify")({
-    logger: opts.logger === false ? false : { transport: { target: "pino-pretty" } },
+    logger: opts.logger === false ? false : opcoesLogger(),
   });
 
   // Content-Disposition exposto: o frontend (outra origem) lê o nome dos arquivos exportados.
@@ -57,40 +109,18 @@ export async function buildApp(opts: { logger?: boolean } = {}): Promise<Fastify
 
   app.setErrorHandler(
     (error: Error, request: FastifyRequest, reply: FastifyReply) => {
-      if (error instanceof ZodError) {
-        return reply.status(400).send({
-          error: "Dados inválidos",
-          detalhes: error.issues.map((e) => ({
-            campo: e.path.join("."),
-            mensagem: e.message,
-          })),
-        });
+      const { status, corpo } = respostaDoErro(error, request);
+      if (status >= 500) app.log.error(error);
+
+      // GET por link de download (aba aberta pelo app): uma frase legível, não o
+      // JSON cru, e sem o Content-Disposition, para o erro não virar um arquivo.
+      if (ehRequisicaoPorLink(request)) {
+        reply.removeHeader("Content-Disposition");
+        const detalhe = corpo.detalhes?.[0];
+        const mensagem = detalhe ? `${corpo.error} (${detalhe.campo}: ${detalhe.mensagem})` : corpo.error;
+        return reply.status(status).type("text/plain; charset=utf-8").send(`Não foi possível baixar: ${mensagem}`);
       }
-
-      if (ehUuidInvalido(error)) return reply.status(404).send({ error: "Registro não encontrado" });
-
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "CONFLICT") return reply.status(409).send({ error: error.message });
-      if (code === "UNAUTHORIZED") return reply.status(401).send({ error: error.message });
-      if (code === "NOT_FOUND") return reply.status(404).send({ error: error.message });
-      if (code === "BAD_REQUEST") return reply.status(400).send({ error: error.message });
-
-      // Corpo acima do bodyLimit da rota (padrão 1 MiB; restaurar backup, 50 MB).
-      if (code === "FST_ERR_CTP_BODY_TOO_LARGE") {
-        const bytes = request.routeOptions.bodyLimit ?? 1024 * 1024;
-        const limite =
-          bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${Math.round(bytes / (1024 * 1024))} MB`;
-        return reply.status(413).send({ error: `Conteúdo grande demais: o limite é ${limite}.` });
-      }
-
-      // Erros do próprio Fastify/plugins (JSON malformado, arquivo grande demais etc.)
-      const statusCode = (error as { statusCode?: number }).statusCode;
-      if (statusCode !== undefined && statusCode >= 400 && statusCode < 500) {
-        return reply.status(statusCode).send({ error: error.message });
-      }
-
-      app.log.error(error);
-      return reply.status(500).send({ error: "Erro interno do servidor" });
+      return reply.status(status).send(corpo);
     }
   );
 

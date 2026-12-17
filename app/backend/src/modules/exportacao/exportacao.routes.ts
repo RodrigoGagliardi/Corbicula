@@ -4,6 +4,13 @@ import { erroRequisicao } from "../../shared/errors";
 import { authenticate } from "../../shared/middleware/authenticate";
 import { gerarCsv, type LinhaCsv } from "./csv";
 import { importarBackup } from "./exportacao.importar";
+import {
+  autenticarPorLink,
+  CAMINHOS_LINK,
+  criarLinkDownload,
+  querAutenticarPorLink,
+  VALIDADE_LINK_S,
+} from "./exportacao.link";
 import { conferirContaSemFotos, importarFotosZip, LIMITES_IMPORTAR_FOTOS } from "./exportacao.importarFotos";
 import {
   COLUNAS_AVALIACOES,
@@ -48,7 +55,33 @@ function enviar(
 }
 
 export const exportacaoRoutes: FastifyPluginAsync = async (app) => {
-  app.addHook("preHandler", authenticate);
+  // Bearer em todas as rotas; nos GET de exportação listados em exportacao.link.ts,
+  // também o link de uso único (?download=<token>), pedido em POST /exportacao/link.
+  app.addHook("preHandler", async (request, reply) => {
+    if (querAutenticarPorLink(request)) return autenticarPorLink(request);
+    return authenticate(request, reply);
+  });
+
+  app.post("/link", {
+    // O body declarado é para o Swagger; quem valida é o Zod (pedidoLinkSchema),
+    // com a mesma mensagem de caminho recusado.
+    attachValidation: true,
+    schema: {
+      tags: ["exportacao"],
+      summary: "Pede um link de download de uso único para uma exportação",
+      body: {
+        type: "object",
+        required: ["caminho"],
+        properties: { caminho: { type: "string" } },
+      },
+      description:
+        `Body: { caminho } = um destes GET (${CAMINHOS_LINK.join(", ")}) com a consulta exata, ` +
+        "ex.: /exportacao/avaliacoes?formato=csv. Devolve { url, expiraEm }, " +
+        `url = caminho + download=<token>: baixa sem o cabeçalho Authorization, uma vez só, por ${VALIDADE_LINK_S} s ` +
+        "e só com o mesmo caminho e consulta (senão, 401 em text/plain). O navegador grava o arquivo direto no disco. " +
+        "Caminho fora da lista: 400.",
+    },
+  }, async (request) => criarLinkDownload(request.userId, request.body));
 
   app.get("/colonias", {
     schema: {

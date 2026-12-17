@@ -18,7 +18,11 @@ export async function authenticate(
     const payload = jwt.verify(token, env.JWT_SECRET) as {
       sub: string;
       email: string;
+      tipo?: unknown;
     };
+    // Só o token de login: o de download (tipo "download", exportacao.link.ts)
+    // vale apenas na consulta dos GET de /exportacao/*, nunca como Bearer.
+    if (payload.tipo !== undefined) throw new Error("token de outro tipo");
     request.userId = payload.sub;
   } catch {
     await reply.status(401).send({ error: "Token inválido ou expirado" });

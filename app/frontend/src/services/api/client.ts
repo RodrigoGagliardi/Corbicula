@@ -83,8 +83,9 @@ export const api = {
   delete: (caminho: string, corpo?: Corpo) => requisicao<void>("DELETE", caminho, corpo),
 };
 
-// Download autenticado (exportações): baixa o arquivo e dispara o "salvar" do
-// navegador com o nome enviado pelo servidor.
+// Download autenticado de arquivo pequeno (parâmetros): baixa o arquivo inteiro
+// na memória e dispara o "salvar" do navegador com o nome enviado pelo servidor.
+// As exportações grandes usam baixarPorLink (abaixo).
 export async function baixarArquivo(caminho: string, nomePadrao: string): Promise<void> {
   const token = useAuth.getState().token;
   let res: Response;
@@ -109,6 +110,21 @@ export async function baixarArquivo(caminho: string, nomePadrao: string): Promis
   const link = Object.assign(document.createElement("a"), { href: url, download: nome });
   link.click();
   URL.revokeObjectURL(url);
+}
+
+// Exportações (GET /exportacao/*), que podem ter vários GB: o app pede ao servidor
+// um link de uso único (60 s, preso a este usuário e a este endereço) e o abre
+// numa aba nova. O navegador baixa direto para o disco, em fluxo, pelo
+// Content-Disposition da resposta; o arquivo nunca passa pela memória do app.
+// Um erro do download (ex.: 413) aparece na própria aba, como texto. A aba abre
+// depois da resposta, fora do clique: um bloqueador de pop-ups pode segurá-la.
+export const MSG_ABA_BLOQUEADA = "O navegador bloqueou a aba do download. Permita pop-ups para este site e tente de novo.";
+
+export async function baixarPorLink(caminho: string): Promise<void> {
+  const { url } = await api.post<{ url: string; expiraEm: string }>("/exportacao/link", { caminho });
+  const aba = window.open(`${API_URL}${url}`, "_blank");
+  if (!aba) throw new ErroApi(0, MSG_ABA_BLOQUEADA);
+  aba.opener = null;
 }
 
 // URLs de arquivos servidos pelo backend (ex.: /uploads/fotos/<uuid>.jpg).
