@@ -455,7 +455,7 @@ Classificação:
 - Detecção de edições simultâneas (`baseUpdatedAt`)
 - Edições em campos diferentes são juntadas automaticamente; nunca há sobrescrita silenciosa
 - Mesmo campo alterado nos dois lados: o usuário escolhe entre a versão do servidor, a local ou editar manualmente
-- Falhas temporárias (rede, servidor) são retentadas sozinhas; mudança recusada pelo servidor vai para o usuário (editar manualmente ou descartar); a que para depois de 5 erros inesperados do servidor também pode ser tentada de novo (14/12/2026)
+- Falhas temporárias (rede, servidor) são retentadas sozinhas; mudança recusada pelo servidor vai para o usuário (editar manualmente ou descartar); a que para depois de 5 erros inesperados do servidor também pode ser tentada de novo (14/12/2026), uma a uma ou todas de uma vez (17/12/2026)
 
 **Incongruências:**
 - Antes de salvar, online ou offline, o app avisa e impede o que o servidor recusaria (genealogia, espécie já definida, janela de 7 dias), com a mesma mensagem do servidor

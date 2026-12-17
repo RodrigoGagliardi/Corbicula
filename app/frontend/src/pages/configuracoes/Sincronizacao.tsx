@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, CloudUpload, Download, HardDrive, Image as ImagemIcone, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
@@ -14,6 +14,7 @@ import {
   manterAparelho,
   manterServidor,
   tentarDeNovo,
+  tentarTodasDeNovo,
   type Pendencia,
 } from "../../services/offline/decisoes";
 import { MAX_FALHAS_SERVIDOR, paradaPorFalhaDoServidor } from "../../services/offline/fila";
@@ -32,11 +33,18 @@ import { abrirBanco, indexedDbDisponivel, lerMeta } from "../../services/offline
 
 const plural = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
 
+// Decisões sobre pendências (de um cartão ou "Tentar todas de novo"): uma por vez,
+// para uma não gravar por cima da outra.
+const CHAVE_DECISAO = ["sincronizacao", "decisao"] as const;
+const useDecidindo = () => useIsMutating({ mutationKey: CHAVE_DECISAO }) > 0;
+
 function CartaoPendencia({ pendencia, ctx }: { pendencia: Pendencia; ctx: ContextoValores }) {
   const queryClient = useQueryClient();
   const { op, rotulo, rotaEdicao, rotaDetalhe, seguintes, dependentes, podeTentarDeNovo } = pendencia;
   // Relê tudo também numa falha (ex.: pendência já resolvida em outra aba).
+  const decidindo = useDecidindo();
   const decidir = useMutation({
+    mutationKey: CHAVE_DECISAO,
     mutationFn: ({ acao }: { nome: string; acao: () => Promise<void> }) => acao(),
     onSettled: () => queryClient.invalidateQueries(),
   });
@@ -95,14 +103,14 @@ function CartaoPendencia({ pendencia, ctx }: { pendencia: Pendencia; ctx: Contex
       <div className="flex flex-wrap gap-2">
         {conflito && (
           <>
-            <Botao tamanho="sm" variante="secundario" carregando={girando("servidor")} disabled={decidir.isPending} onClick={confirmarServidor}>
+            <Botao tamanho="sm" variante="secundario" carregando={girando("servidor")} disabled={decidindo} onClick={confirmarServidor}>
               Manter a do servidor
             </Botao>
             <Botao
               tamanho="sm"
               variante="secundario"
               carregando={girando("aparelho")}
-              disabled={decidir.isPending}
+              disabled={decidindo}
               onClick={() => decidir.mutate({ nome: "aparelho", acao: () => manterAparelho(op.id) })}
             >
               Manter a deste aparelho
@@ -119,7 +127,7 @@ function CartaoPendencia({ pendencia, ctx }: { pendencia: Pendencia; ctx: Contex
             tamanho="sm"
             variante="secundario"
             carregando={girando("tentar")}
-            disabled={decidir.isPending}
+            disabled={decidindo}
             onClick={() => decidir.mutate({ nome: "tentar", acao: () => tentarDeNovo(op.id) })}
           >
             <RefreshCw className="size-4" aria-hidden /> Tentar de novo
@@ -131,12 +139,41 @@ function CartaoPendencia({ pendencia, ctx }: { pendencia: Pendencia; ctx: Contex
           </LinkBotao>
         )}
         {!conflito && (
-          <Botao tamanho="sm" variante="perigo" carregando={girando("descartar")} disabled={decidir.isPending} onClick={confirmarDescarte}>
+          <Botao tamanho="sm" variante="perigo" carregando={girando("descartar")} disabled={decidindo} onClick={confirmarDescarte}>
             Descartar
           </Botao>
         )}
       </div>
       <MensagemErro erro={decidir.error} />
+    </Cartao>
+  );
+}
+
+// Com mais de uma parada pelas falhas do servidor que ainda pode ser reenviada,
+// um clique devolve todas à fila (um bug de alguns minutos no servidor para várias).
+// Só as que a tela mostrou (`opIds`) são reenviadas.
+function TentarTodasDeNovo({ opIds }: { opIds: string[] }) {
+  const queryClient = useQueryClient();
+  const decidindo = useDecidindo();
+  const tentar = useMutation({
+    mutationKey: CHAVE_DECISAO,
+    mutationFn: tentarTodasDeNovo,
+    onSettled: () => queryClient.invalidateQueries(),
+  });
+  // O erro continua visível mesmo que a releitura deixe menos de duas.
+  if (opIds.length < 2) return tentar.error ? <MensagemErro erro={tentar.error} /> : null;
+  return (
+    <Cartao className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-foreground">
+          {opIds.length} mudanças paradas por falhas do servidor podem ser tentadas de novo. Se o problema já foi resolvido,
+          devolva todas à fila de uma vez; a que falhar mais {MAX_FALHAS_SERVIDOR} vezes para aqui outra vez.
+        </p>
+        <Botao tamanho="sm" variante="secundario" carregando={tentar.isPending} disabled={decidindo} onClick={() => tentar.mutate(opIds)}>
+          <RefreshCw className="size-4" aria-hidden /> Tentar todas de novo
+        </Botao>
+      </div>
+      <MensagemErro erro={tentar.error} />
     </Cartao>
   );
 }
@@ -439,6 +476,8 @@ export function Sincronizacao() {
         <h2 id="titulo-pendencias" className="flex items-center gap-2 font-semibold text-foreground">
           <TriangleAlert className="size-4" aria-hidden /> Pendências
         </h2>
+        {/* Fora do ramo da lista: um erro do lote continua visível se ela ficar vazia. */}
+        {pendencias && <TentarTodasDeNovo opIds={pendencias.filter((p) => p.podeTentarDeNovo).map((p) => p.op.id)} />}
         {isLoading ? (
           <Carregando />
         ) : error ? (

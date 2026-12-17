@@ -348,6 +348,60 @@ describe("decisões", () => {
     await expect(decisoes.tentarDeNovo("nao-existe")).rejects.toMatchObject({ status: 404, message: "Esta pendência já foi resolvida." });
   });
 
+  it("tentar todas de novo: só as paradas pelas falhas do servidor que o servidor ainda aceitaria, numa vez", async () => {
+    const db = await entrarCarregado("tentar-todas");
+    conexao.online = false;
+    const velha = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    await db.put("avaliacoes", { id: "a-velha", coloniaId: "c1", createdAt: velha, parametros: [] } as never);
+    await db.put("avaliacoes", { id: "a-velha-2", coloniaId: "c1", createdAt: velha, parametros: [] } as never);
+    const base = { criadoEm: "", tentativas: 5, relacionadas: [], dados: {}, estado: "erro" as const, ultimoErro: "O servidor falhou 5 vezes" };
+    const falha = { falhasServidor: 5, falhaServidorEm: "2026-12-01T12:00:00.000Z" };
+    const ops = [
+      { ...base, ...falha, id: "o1", ordem: 1, tipo: "colonia", operacao: "update", entidadeId: "c1" },
+      { ...base, id: "o2", ordem: 2, tipo: "colonia", operacao: "update", entidadeId: "c2", ultimoErro: "Recusada", falhasServidor: 3 },
+      { ...base, ...falha, id: "o3", ordem: 3, tipo: "avaliacao", operacao: "update", entidadeId: "a-velha", coloniaId: "c1" },
+      { ...base, ...falha, id: "o4", ordem: 4, tipo: "producao", operacao: "delete", entidadeId: "p1" },
+      // Criar uma avaliação não tem prazo no servidor: entra mesmo com mais de 7 dias.
+      { ...base, ...falha, id: "o5", ordem: 5, tipo: "avaliacao", operacao: "create", entidadeId: "a-velha-2", coloniaId: "c1" },
+      // Parou depois que a tela carregou: não foi vista, não é reenviada.
+      { ...base, ...falha, id: "o6", ordem: 6, tipo: "colonia", operacao: "update", entidadeId: "c3" },
+    ] as OperacaoFila[];
+    await banco.atualizarFila(db, { remover: [], atualizar: ops });
+
+    expect(await decisoes.tentarTodasDeNovo(["o1", "o2", "o3", "o4", "o5"])).toBe(3);
+    const fila = new Map((await banco.lerFila(db)).map((o) => [o.id, o]));
+    for (const id of ["o1", "o4", "o5"]) {
+      expect(fila.get(id)).toMatchObject({ estado: "pendente", ordem: ops.find((o) => o.id === id)!.ordem, tentativas: 5 });
+      expect(fila.get(id)).not.toHaveProperty("falhasServidor");
+      expect(fila.get(id)).not.toHaveProperty("falhaServidorEm");
+      expect(fila.get(id)).not.toHaveProperty("ultimoErro");
+    }
+    // Recusa comum e edição de avaliação fora do prazo de 7 dias ficam como estavam.
+    expect(fila.get("o2")).toMatchObject({ estado: "erro", ultimoErro: "Recusada", falhasServidor: 3 });
+    expect(fila.get("o3")).toMatchObject({ estado: "erro", falhasServidor: 5 });
+    expect(fila.get("o6")).toMatchObject({ estado: "erro", falhasServidor: 5 });
+    expect(segundoPlano.pedirSincronizacaoEmSegundoPlano).toHaveBeenCalledTimes(1);
+
+    await expect(decisoes.tentarTodasDeNovo(["o1", "o2", "o3"])).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("tentar todas de novo com conexão: um envio só, com todas as devolvidas", async () => {
+    const db = await entrarCarregado("tentar-todas-online");
+    const base = { criadoEm: "", tentativas: 5, relacionadas: [], estado: "erro" as const, falhasServidor: 5, falhaServidorEm: "2026-12-01T12:00:00.000Z" };
+    await banco.atualizarFila(db, {
+      remover: [],
+      atualizar: [
+        { ...base, id: "o1", ordem: 1, tipo: "colonia", operacao: "update", entidadeId: "c1", dados: { observacoes: "a" }, baseUpdatedAt: C1.updatedAt },
+        { ...base, id: "o2", ordem: 2, tipo: "producao", operacao: "delete", entidadeId: "p1", dados: {} },
+      ] as OperacaoFila[],
+    });
+    servidor(() => "aplicado");
+    await decisoes.tentarTodasDeNovo(["o1", "o2"]);
+    await vi.waitFor(async () => expect(await banco.lerFila(db)).toEqual([]));
+    expect(apis.syncApi.enviar).toHaveBeenCalledTimes(1);
+    expect(apis.syncApi.enviar).toHaveBeenCalledWith([expect.objectContaining({ id: "o1" }), expect.objectContaining({ id: "o2" })]);
+  });
+
   it("tentar de novo: a edição de avaliação fora do prazo de 7 dias não é reenviada (o servidor recusaria)", () => {
     const parada = {
       id: "o", tipo: "avaliacao", operacao: "update", entidadeId: "a1", criadoEm: "", ordem: 1, estado: "erro", tentativas: 5, relacionadas: [], dados: {},
