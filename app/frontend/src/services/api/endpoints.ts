@@ -28,7 +28,7 @@ import type {
   Usuario,
 } from "../../types/api";
 import type { OperacaoSync, RespostaAlteracoes, RespostaSync } from "../offline/tipos";
-import { api, baixarArquivo, TIMEOUT_LONGO_MS } from "./client";
+import { api, baixarArquivo, baixarPorLink, TIMEOUT_LONGO_MS } from "./client";
 
 // Restaurar backup: acima do pior caso do servidor (ver exportacaoApi.restaurarBackup).
 export const TIMEOUT_RESTAURAR_MS = 300_000;
@@ -150,14 +150,16 @@ export const syncApi = {
   enviar: (operacoes: OperacaoSync[]) => api.post<RespostaSync>("/sync", { operacoes }, { timeoutMs: TIMEOUT_LONGO_MS }),
 };
 
+// Downloads por link de uso único (baixarPorLink): o navegador grava o arquivo
+// direto no disco, numa aba nova, sem passar pela memória do app.
 export const exportacaoApi = {
   colonias: (formato: "csv" | "json" = "csv") =>
-    baixarArquivo(`/exportacao/colonias?formato=${formato}`, `corbicula_colonias.${formato}`),
+    baixarPorLink(`/exportacao/colonias?formato=${formato}`),
   // Todos os dados do usuário em um JSON (sem os arquivos de fotos, só as URLs).
-  backup: () => baixarArquivo("/exportacao/backup", "corbicula_backup.json"),
+  backup: () => baixarPorLink("/exportacao/backup"),
   // As imagens de todas as fotos já enviadas ao servidor, uma pasta por colônia,
-  // com o índice fotos.json (413 acima dos limites do formato zip).
-  fotos: () => baixarArquivo("/exportacao/fotos", "corbicula_fotos.zip"),
+  // com o índice fotos.json (413 acima dos limites do formato zip, mostrado na aba do download).
+  fotos: () => baixarPorLink("/exportacao/fotos"),
   // Restaura o backup (o próprio arquivo lido) numa conta sem colônias, avaliações
   // nem colheitas. Prazo bem acima do pior caso do servidor (envio de até 50 MB,
   // validação, espera e transação de até 120 s).
@@ -172,7 +174,7 @@ export const exportacaoApi = {
   },
   // A exportação aceita colônia, status e período (não o filtro por parâmetro).
   avaliacoes: ({ parametroId: _p, classificacao: _c, ...filtros }: FiltrosAvaliacoes, formato: "csv" | "json" = "csv") =>
-    baixarArquivo(`/exportacao/avaliacoes${consulta({ ...filtros, formato })}`, `corbicula_avaliacoes.${formato}`),
+    baixarPorLink(`/exportacao/avaliacoes${consulta({ ...filtros, formato })}`),
   producoes: (filtros: FiltrosProducao, formato: "csv" | "json" = "csv") =>
-    baixarArquivo(`/exportacao/producoes${consulta({ ...filtros, formato })}`, `corbicula_producoes.${formato}`),
+    baixarPorLink(`/exportacao/producoes${consulta({ ...filtros, formato })}`),
 };

@@ -10,7 +10,9 @@ Implementação: `app/backend/src/modules/exportacao/`.
 ## Endpoints
 
 Todos exigem autenticação (`Authorization: Bearer <token>`) e retornam apenas
-os dados do usuário autenticado. Respostas vêm como anexo
+os dados do usuário autenticado. Os `GET /exportacao/*` também aceitam, no lugar
+do cabeçalho, um link de download de uso único (ver "Baixar por link", abaixo).
+Respostas vêm como anexo
 (`Content-Disposition: attachment; filename="corbicula_<recurso>_<AAAA-MM-DD>.<ext>"`).
 
 | Endpoint | Filtros (query) | Conteúdo |
@@ -24,9 +26,73 @@ os dados do usuário autenticado. Respostas vêm como anexo
 | `GET /exportacao/fotos` | — | Zip com as imagens de todas as fotos e o índice `fotos.json` — ver "fotos (zip)" |
 | `POST /exportacao/backup/importar` | — (body: o arquivo do backup, até 50 MB) | Restaura o backup numa conta sem colônias, avaliações nem colheitas — ver "Restaurar o backup" |
 | `POST /exportacao/fotos/importar` | — (multipart, campo `arquivo`: o zip de fotos, até 4 GB) | Restaura as imagens numa conta sem fotos — ver "Restaurar as fotos" |
+| `POST /exportacao/link` | — (body: `{ caminho }`) | Link de download de uso único para um dos `GET /exportacao/*` — ver "Baixar por link" |
 | `GET /parametros/exportar` | — | Os parâmetros de avaliação (critérios + critérios por espécie), reimportáveis — ver abaixo |
 
 `formato` = `csv` (padrão) ou `json`. Datas dos filtros em ISO 8601 (`2026-01-01` ou `2026-01-01T00:00:00Z`).
+
+### Baixar por link
+
+O zip de fotos pode ter vários GB (até 4 GB; o backup é um JSON sem as imagens, e
+a restauração dele aceita até 50 MB). Baixado pelo `fetch` do app, o arquivo inteiro
+passaria pela memória do navegador antes de ser salvo, o que pode travar o app no
+celular. Por isso o app (desde 17/12/2026) pede ao servidor um link de uso único
+e o abre numa aba nova: o navegador baixa direto para o disco, em fluxo, pelo
+`Content-Disposition: attachment` da resposta. Conforme o navegador e o app
+instalado, a aba fecha sozinha ou fica aberta, vazia.
+
+```
+POST /exportacao/link            (Authorization: Bearer <token>)
+{ "caminho": "/exportacao/avaliacoes?formato=csv&coloniaId=…" }
+→ 200 { "url": "/exportacao/avaliacoes?formato=csv&coloniaId=…&download=<token>",
+        "expiraEm": "2026-12-17T12:01:00.000Z" }
+```
+
+- **Caminhos aceitos:** os `GET` de `/exportacao/` `colonias`, `avaliacoes`,
+  `producoes`, `historico-status`, `protocolos`, `backup` e `fotos`, com a
+  consulta opcional. Outro caminho (importar, sync, usuários, parâmetros…), `..`,
+  um `download` já na consulta ou um caractere fora de
+  `A-Z a-z 0-9 - . _ ~ % ! $ & ( ) * + , ; = : @ / ?` (fragmento `#`, espaço,
+  aspas, `<`, `>`, crase, acentos: o navegador os recodificaria ao abrir o link,
+  que deixaria de bater com o assinado; mande-os já em `%XX`): 400 *"Este
+  endereço não pode ser baixado por link."*, e nada é assinado. Body sem
+  `caminho` texto: a mesma recusa.
+- **O token** (`download=`) é um JWT assinado com o `JWT_SECRET`, com `tipo:
+  "download"`, o usuário (`sub`), o caminho com a consulta exata e um `jti`. A
+  `url` é o caminho pedido + `download=<token>` (com `?` ou `&`); some à frente o
+  endereço da API.
+- **Validade de 60 s e uso único:** o servidor guarda em memória os `jti` já
+  usados até expirarem (nada vai para o banco; reiniciar o servidor esquece a
+  lista, mas os links já valiam só 60 s). Abrir o mesmo link de novo, depois de
+  60 s, com outro caminho ou com a consulta mudada (outro `formato`, um filtro a
+  mais, outra ordem): 401 *"Link de download expirado ou já usado. Baixe de novo
+  pelo app."*. Um link recusado porque o caminho ou a consulta não batem não é
+  gasto. Se a conta foi apagada depois de pedir o link, também 401. Um link
+  aceito é gasto antes de a exportação começar, mesmo que ela falhe em seguida
+  (413 do zip, filtro inválido): para tentar de novo, baixe outra vez pelo app.
+- **Sem retomada:** o servidor não atende `Range`, e o link é de uso único. Um
+  download interrompido (conexão caída, aba fechada) não continua de onde parou:
+  recomece pelo app, que pede um link novo.
+- **Resposta:** os mesmos bytes e cabeçalhos do `GET` com o Bearer. Uma falha no
+  download por link (o 401 acima, 413 do zip de fotos, filtro inválido) volta em
+  `text/plain`, sem `Content-Disposition`, como uma frase legível na aba:
+  *"Não foi possível baixar: <mensagem>"*.
+- **Separação dos tokens:** o token de download não vale como Bearer em nenhuma
+  rota (401 *"Token inválido ou expirado"*), e o token de login não vale como
+  `download=` (401). Em outra rota que não um dos `GET` acima, o `download=` é
+  ignorado e vale só o Bearer.
+- **Log:** o valor de `download=` sai como `[redigido]` na URL do log de
+  requisições.
+- **Offline:** pedir o link exige login e conexão. Sem conexão, os botões do
+  backup e das fotos ficam desabilitados, e os de CSV/JSON mostram o erro de
+  conexão, como antes.
+- **Pop-ups:** a aba é aberta depois da resposta do `POST`, não no próprio
+  clique, e um navegador estrito com pop-ups (o Safari, em especial) pode
+  bloqueá-la. Nesse caso o app mostra *"O navegador bloqueou a aba do download.
+  Permita pop-ups para este site e tente de novo."*. A conferência no celular
+  está em "No celular" (passo 5) de `docs/demonstracao-offline.md`.
+- A exportação de parâmetros (`GET /parametros/exportar`, arquivo pequeno)
+  continua pelo `fetch` com o Bearer.
 
 ### Convenções do CSV
 

@@ -1256,7 +1256,17 @@ MAND-005
 >   já enviadas ao servidor, uma pasta por colônia, com o índice `fotos.json` (formato em
 >   `docs/exportacao.md`). Com fotos guardadas só no aparelho (aguardando envio ou paradas), o cartão
 >   avisa quantas ficam de fora do zip, com o atalho para a Sincronização; o botão continua funcionando.
->   Acima dos limites do formato zip, mostra a mensagem do servidor.
+>   Acima dos limites do formato zip, a mensagem do servidor aparece na aba do download.
+> - **Download por link (17/12/2026):** os botões de exportação (backup, fotos, CSV/JSON aqui e nos
+>   históricos de avaliações e produção) pedem ao servidor um link de uso único, válido por 60 s e preso
+>   à conta e ao endereço exato, e o abrem numa aba nova: o navegador baixa direto para o disco, em fluxo,
+>   sem o arquivo passar pela memória do app (um zip de fotos de vários GB não trava o celular). Conforme
+>   o navegador e o app instalado, a aba fecha sozinha ou fica aberta, vazia. Uma falha do download
+>   aparece na aba como frase legível ("Não foi possível baixar: …"); uma falha ao pedir o link (sem
+>   conexão, sessão expirada) ou a aba bloqueada pelo navegador ("O navegador bloqueou a aba do
+>   download. Permita pop-ups para este site e tente de novo.") aparece na tela. Download interrompido
+>   não é retomado (o link é de uso único, gasto mesmo se a exportação falhar): baixe de novo pelo app.
+>   Regras em `docs/exportacao.md` ("Baixar por link").
 > - **Restaurar backup (13/12/2026):** escolha do arquivo `.json` → prévia (data da exportação,
 >   meliponário e contagens de colônias, avaliações, colheitas, mudanças de status, parâmetros e
 >   protocolos; aviso das fotos que não entram) → "Restaurar" → resumo do que entrou (parâmetros
